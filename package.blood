@@ -1,0 +1,16 @@
+/// Pure Blood variable-width LZW (GIF LSB-first & TIFF MSB-first) encoder and
+/// decoder with full semantic parity against `weezl 0.2.1` (`BitOrder::Lsb` and
+/// `BitOrder::Msb`, `min_code_size` `0..=12`, GIF standard & TIFF early-change
+/// `with_tiff_size_switch`, `yield_on_full_buffer`, implicit reset, deferred
+/// clear on full 4096-entry dictionary, KwKwK (`cScSc`), anti-bomb max output
+/// bounds, 8-byte-packed streaming suffix table with 6-code burst decoding,
+/// O(1) generation-stamped hash-table encoding, and zero-allocation streaming
+/// `encode_bytes` / `decode_bytes`).
+/// Zero capabilities (`caps: []`), zero `unsafe`, zero external dependencies,
+/// freestanding `wasm32-unknown-unknown` compatible.
+Package {
+    name: "weezl_lzw"
+    version: "0.1.0"
+    src: "."
+    caps: []
+}

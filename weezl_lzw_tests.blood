@@ -1,0 +1,931 @@
+/// Comprehensive unit & integration test suite for `weezl_lzw`, porting all
+/// upstream `weezl 0.2.1` test suites plus deferred-clear, KwKwK, 1-byte
+/// streaming chunks, anti-bomb output bounds, canonical vectors, and error paths.
+namespace weezl_lzw
+
+priv fn slices_eq(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    let i: u64 = 0u64
+    let n: u64 = a.len()
+    while i < n {
+        if a[i] != b[i] {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+priv fn make_lfsr_bytes(len: u64, mask: u8) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity_u8(len)
+    let s: u16 = 0xACE1u16
+    let i: u64 = 0u64
+    while i < len {
+        let bit: u16 = ((s >> 0u16) ^ (s >> 2u16) ^ (s >> 3u16) ^ (s >> 5u16)) & 1u16
+        s = (s >> 1u16) | (bit << 15u16)
+        out.push((s & 0xFFu16).to_u8() & mask)
+        i += 1u64
+    }
+    out
+}
+
+priv fn make_mixed_payload(len: u64, mask: u8) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity_u8(len)
+    let s: u64 = 0x1234_5678_9ABC_DEF1u64
+    let i: u64 = 0u64
+    while i < len {
+        let phase: u64 = (i / 64u64) % 4u64
+        let b: u8 = if phase == 0u64 {
+            // Long runs (triggers KwKwK and deep table chains)
+            ((i / 17u64) & 0xFFu64).to_u8()
+        } else if phase == 1u64 {
+            // Periodic patterns
+            ((i % 7u64) * 37u64).to_u8()
+        } else if phase == 2u64 {
+            // Pseudo-random entropy (stresses dictionary saturation & CLEAR)
+            s = s.wrapping_mul(6364136223846793005u64).wrapping_add(1442695040888963407u64)
+            (s >> 33u64).to_u8()
+        } else {
+            // Short alternating pairs ("banana"-like)
+            if (i & 1u64) == 0u64 { 0x61u8 } else { 0x62u8 }
+        }
+        out.push(b & mask)
+        i += 1u64
+    }
+    out
+}
+
+/// Streaming encode using fixed-size input and output chunk caps (down to 1 byte).
+priv fn stream_encode_chunked(
+    order: BitOrder,
+    size: u8,
+    tiff: bool,
+    data: [u8],
+    in_chunk: u64,
+    out_chunk: u64,
+) -> Vec<u8> fails { LzwError } {
+    let cfg: EncodeConfig = if tiff {
+        EncodeConfig.with_tiff_size_switch(order, size)
+    } else {
+        EncodeConfig.new(order, size)
+    }
+    let enc: Encoder = cfg.build()
+    let out: Vec<u8> = Vec.new<u8>()
+    let tmp: Vec<u8> = Vec.zeroed_u8(out_chunk)
+    let pos: u64 = 0u64
+    let n: u64 = data.len()
+
+    while true {
+        let end_i: u64 = if pos + in_chunk < n { pos + in_chunk } else { n }
+        if end_i == n {
+            enc.finish()
+        }
+        let dst: [u8] = tmp.slice_mut(0u64, out_chunk)
+        let res: BufferResult = enc.encode_bytes(data[pos..end_i], mut dst)
+        pos += res.consumed_in
+        let k: u64 = 0u64
+        while k < res.consumed_out {
+            out.push(tmp[k])
+            k += 1u64
+        }
+        match res.status {
+            .Err(e) => fail e,
+            .Ok(.Done) => return out,
+            .Ok(.NoProgress) => fail .BufferOverflow,
+            .Ok(.Ok) => {},
+        }
+    }
+    out
+}
+
+/// Streaming decode using fixed-size input and output chunk caps (down to 1 byte).
+priv fn stream_decode_chunked(
+    order: BitOrder,
+    size: u8,
+    tiff: bool,
+    yield_on_full: bool,
+    encoded: [u8],
+    in_chunk: u64,
+    out_chunk: u64,
+) -> Vec<u8> fails { LzwError } {
+    let cfg0: DecodeConfig = if tiff {
+        DecodeConfig.with_tiff_size_switch(order, size)
+    } else {
+        DecodeConfig.new(order, size)
+    }
+    let dec: Decoder = cfg0.with_yield_on_full_buffer(yield_on_full).build()
+    let out: Vec<u8> = Vec.new<u8>()
+    let tmp: Vec<u8> = Vec.zeroed_u8(out_chunk)
+    let pos: u64 = 0u64
+    let n: u64 = encoded.len()
+
+    while true {
+        let end_i: u64 = if pos + in_chunk < n { pos + in_chunk } else { n }
+        let dst: [u8] = tmp.slice_mut(0u64, out_chunk)
+        let res: BufferResult = dec.decode_bytes(encoded[pos..end_i], mut dst)
+        pos += res.consumed_in
+        let k: u64 = 0u64
+        while k < res.consumed_out {
+            out.push(tmp[k])
+            k += 1u64
+        }
+        match res.status {
+            .Err(e) => fail e,
+            .Ok(.Done) => return out,
+            .Ok(.NoProgress) => {
+                if pos == n && res.consumed_in == 0u64 && res.consumed_out == 0u64 {
+                    return out
+                }
+            },
+            .Ok(.Ok) => {},
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// 1. Canonical upstream vectors & GIF issue #97 regression
+// ---------------------------------------------------------------------------
+
+test "upstream_doc_example_msb_9_hello_world" {
+    // Exact byte vector from weezl 0.2.1 src/lib.rs & src/decode.rs docs
+    let compressed: [u8; 18] = [
+        0x80u8, 0x04u8, 0x81u8, 0x94u8, 0x6Cu8, 0x1Bu8, 0x06u8, 0xF0u8, 0xB0u8,
+        0x20u8, 0x1Du8, 0xC6u8, 0xF1u8, 0xC8u8, 0x6Cu8, 0x19u8, 0x20u8, 0x10u8,
+    ]
+    let dec: Decoder = Decoder.new(.Msb, 9u8)
+    let decoded: Vec<u8> = dec.decode(compressed)?
+    let expected: [u8] = "Hello, world"
+    assert slices_eq(decoded.view_of(), expected)
+    assert dec.has_ended()
+
+    // Re-encode with our Encoder and confirm exact bit-for-bit match with upstream vector!
+    let enc: Encoder = Encoder.new(.Msb, 9u8)
+    let reencoded: Vec<u8> = enc.encode(expected)?
+    assert slices_eq(reencoded.view_of(), compressed)
+}
+
+test "upstream_regression_gif_97_decode_and_encode" {
+    // https://github.com/image-rs/image-gif/issues/97
+    // Stream [0x32] at Lsb min_code_size=1: clear(10), 0(00), end(011)
+    let data: [u8; 1] = [0x32u8]
+    let dec: Decoder = DecodeConfig.new(.Lsb, 1u8).build()
+    let out: [u8; 8] = [0u8; 8]
+    let res: BufferResult = dec.decode_bytes(data, mut out)
+    assert res.status == .Ok(.Done)
+    assert res.consumed_in == 1u64
+    assert res.consumed_out == 1u64
+    assert out[0u64] == 0u8
+
+    let enc: Encoder = EncodeConfig.new(.Lsb, 1u8).build()
+    let input: [u8; 1] = [0u8]
+    let encoded: Vec<u8> = enc.encode(input)?
+    assert encoded.len() == 1u64
+    assert encoded[0u64] == 0x32u8
+}
+
+// ---------------------------------------------------------------------------
+// 2. Upstream lowbit_roundtrip.rs (min_code_size = 0, 1, 12)
+// ---------------------------------------------------------------------------
+
+test "upstream_roundtrip_min_size_0_exhaustive" {
+    let orders: [BitOrder; 2] = [.Lsb, .Msb]
+    let oi: u64 = 0u64
+    while oi < 2u64 {
+        let order: BitOrder = orders[oi]
+        let len: u64 = 1u64
+        while len <= 8u64 {
+            let data: Vec<u8> = Vec.zeroed_u8(len)
+            let enc: Encoder = Encoder.new(order, 0u8)
+            let encoded: Vec<u8> = enc.encode(data.view_of())?
+            let dec: Decoder = Decoder.new(order, 0u8)
+            let decoded: Vec<u8> = dec.decode(encoded.view_of())?
+            assert slices_eq(decoded.view_of(), data.view_of())
+            len += 1u64
+        }
+        oi += 1u64
+    }
+}
+
+test "upstream_roundtrip_min_size_1_small_and_structured" {
+    let orders: [BitOrder; 2] = [.Lsb, .Msb]
+    let oi: u64 = 0u64
+    while oi < 2u64 {
+        let order: BitOrder = orders[oi]
+        // Exhaustive 2-byte payloads in {0, 1}
+        let a: u8 = 0u8
+        while a <= 1u8 {
+            let b: u8 = 0u8
+            while b <= 1u8 {
+                let data: [u8; 2] = [a, b]
+                let enc: Encoder = Encoder.new(order, 1u8)
+                let encoded: Vec<u8> = enc.encode(data)?
+                let dec: Decoder = Decoder.new(order, 1u8)
+                let decoded: Vec<u8> = dec.decode(encoded.view_of())?
+                assert slices_eq(decoded.view_of(), data)
+                b += 1u8
+            }
+            a += 1u8
+        }
+
+        // Alternating 1024, zero 1024, one 1024, and LFSR 4096
+        let alt: Vec<u8> = Vec.with_capacity_u8(1024u64)
+        let i: u64 = 0u64
+        while i < 1024u64 {
+            alt.push((i & 1u64).to_u8())
+            i += 1u64
+        }
+        let e1: Vec<u8> = encode(order, 1u8, alt.view_of())?
+        let d1: Vec<u8> = decode(order, 1u8, e1.view_of())?
+        assert slices_eq(d1.view_of(), alt.view_of())
+
+        let zeros: Vec<u8> = Vec.zeroed_u8(1024u64)
+        let e2: Vec<u8> = encode(order, 1u8, zeros.view_of())?
+        let d2: Vec<u8> = decode(order, 1u8, e2.view_of())?
+        assert slices_eq(d2.view_of(), zeros.view_of())
+
+        let ones: Vec<u8> = Vec.filled<u8>(1024u64, 1u8)
+        let e3: Vec<u8> = encode(order, 1u8, ones.view_of())?
+        let d3: Vec<u8> = decode(order, 1u8, e3.view_of())?
+        assert slices_eq(d3.view_of(), ones.view_of())
+
+        let lfsr: Vec<u8> = make_lfsr_bytes(4096u64, 1u8)
+        let e4: Vec<u8> = encode(order, 1u8, lfsr.view_of())?
+        let d4: Vec<u8> = decode(order, 1u8, e4.view_of())?
+        assert slices_eq(d4.view_of(), lfsr.view_of())
+
+        oi += 1u64
+    }
+}
+
+test "upstream_min_size_0_and_1_reject_out_of_range_bytes" {
+    let orders: [BitOrder; 2] = [.Lsb, .Msb]
+    let oi: u64 = 0u64
+    while oi < 2u64 {
+        let order: BitOrder = orders[oi]
+        let r0a: Result<Vec<u8>, LzwError> = try encode(order, 0u8, [1u8])
+        assert r0a == .Err(.InvalidCode)
+        let r0b: Result<Vec<u8>, LzwError> = try encode(order, 0u8, [0u8, 1u8])
+        assert r0b == .Err(.InvalidCode)
+
+        let r1a: Result<Vec<u8>, LzwError> = try encode(order, 1u8, [2u8])
+        assert r1a == .Err(.InvalidCode)
+        let r1b: Result<Vec<u8>, LzwError> = try encode(order, 1u8, [0u8, 1u8, 2u8])
+        assert r1b == .Err(.InvalidCode)
+        oi += 1u64
+    }
+}
+
+test "upstream_bump_loop_converges_for_every_min_size" {
+    let size: u8 = 0u8
+    while size <= 12u8 {
+        let r_lsb: Result<Vec<u8>, LzwError> = try decode(.Lsb, size, [])
+        assert r_lsb.is_err()
+        let r_msb: Result<Vec<u8>, LzwError> = try decode(.Msb, size, [])
+        assert r_msb.is_err()
+        size += 1u8
+    }
+}
+
+test "upstream_roundtrip_min_code_size_12_all_bytes" {
+    let orders: [BitOrder; 2] = [.Lsb, .Msb]
+    let oi: u64 = 0u64
+    while oi < 2u64 {
+        let order: BitOrder = orders[oi]
+        // Fresh construction on boundary bytes + O(1) reset reuse across all 256 bytes
+        let enc: Encoder = Encoder.new(order, 12u8)
+        let dec: Decoder = Decoder.new(order, 12u8)
+        let b: u16 = 0u16
+        while b <= 255u16 {
+            enc.reset()
+            dec.reset()
+            let inp: [u8; 1] = [b.to_u8()]
+            let comp: Vec<u8> = enc.encode(inp)?
+            let out: Vec<u8> = dec.decode(comp.view_of())?
+            assert out.len() == 1u64 && out[0u64] == b.to_u8()
+            b += 1u16
+        }
+        // Fresh one-shot encode/decode on boundary byte values (0, 1, 255)
+        let e0: Vec<u8> = encode(order, 12u8, [0u8])?
+        let d0: Vec<u8> = decode(order, 12u8, e0.view_of())?
+        assert d0.len() == 1u64 && d0[0u64] == 0u8
+
+        let e1: Vec<u8> = encode(order, 12u8, [1u8])?
+        let d1: Vec<u8> = decode(order, 12u8, e1.view_of())?
+        assert d1.len() == 1u64 && d1[0u64] == 1u8
+
+        let e255: Vec<u8> = encode(order, 12u8, [255u8])?
+        let d255: Vec<u8> = decode(order, 12u8, e255.view_of())?
+        assert d255.len() == 1u64 && d255[0u64] == 255u8
+
+        // Multi-byte roundtrip at min_code_size=12 (exercises repeated CLEAR emission)
+        let msg: [u8] = "Hello, world! 12-bit min_code_size"
+        let enc2: Vec<u8> = encode(order, 12u8, msg)?
+        let dec2: Vec<u8> = decode(order, 12u8, enc2.view_of())?
+        assert slices_eq(dec2.view_of(), msg)
+        oi += 1u64
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 3. Upstream fuzz_panic_regression.rs
+// ---------------------------------------------------------------------------
+
+test "upstream_fuzz_panic_regression_corrupt_derive_burst" {
+    let hello: [u8] = "Hello, world"
+    let alpha: [u8] = "abcdefghijklmnopqrstuvwxyz"
+    let zeros: Vec<u8> = Vec.zeroed_u8(1024u64)
+    let ffs: Vec<u8> = Vec.filled<u8>(1024u64, 0xFFu8)
+    let ramp: Vec<u8> = Vec.with_capacity_u8(256u64)
+    let ri: u64 = 0u64
+    while ri < 256u64 {
+        ramp.push(ri.to_u8())
+        ri += 1u64
+    }
+
+    let sizes: [u8; 3] = [8u8, 9u8, 12u8]
+    let orders: [BitOrder; 2] = [.Lsb, .Msb]
+    let oi: u64 = 0u64
+    while oi < 2u64 {
+        let si: u64 = 0u64
+        while si < 3u64 {
+            let order: BitOrder = orders[oi]
+            let sz: u8 = sizes[si]
+
+            let e_h: Vec<u8> = encode(order, sz, hello)?
+            let d_h: Vec<u8> = decode(order, sz, e_h.view_of())?
+            assert slices_eq(d_h.view_of(), hello)
+
+            let e_a: Vec<u8> = encode(order, sz, alpha)?
+            let d_a: Vec<u8> = decode(order, sz, e_a.view_of())?
+            assert slices_eq(d_a.view_of(), alpha)
+
+            let e_z: Vec<u8> = encode(order, sz, zeros.view_of())?
+            let d_z: Vec<u8> = decode(order, sz, e_z.view_of())?
+            assert slices_eq(d_z.view_of(), zeros.view_of())
+
+            let e_f: Vec<u8> = encode(order, sz, ffs.view_of())?
+            let d_f: Vec<u8> = decode(order, sz, e_f.view_of())?
+            assert slices_eq(d_f.view_of(), ffs.view_of())
+
+            let e_r: Vec<u8> = encode(order, sz, ramp.view_of())?
+            let d_r: Vec<u8> = decode(order, sz, e_r.view_of())?
+            assert slices_eq(d_r.view_of(), ramp.view_of())
+
+            si += 1u64
+        }
+        oi += 1u64
+    }
+
+    // Phase 2: single-bit flip at byte 3 bit 3 must never trap.
+    let encoded: Vec<u8> = encode(.Lsb, 12u8, hello)?
+    assert encoded.len() > 3u64
+    encoded[3u64] = encoded[3u64] ^ 0x08u8
+    let _ = try decode_with_limit(.Lsb, 12u8, encoded.view_of(), 65536u64)
+}
+
+// ---------------------------------------------------------------------------
+// 4. Upstream end_of_buffer.rs, progress_into_buffer.rs, yield_on_full_regression.rs
+// ---------------------------------------------------------------------------
+
+test "upstream_end_of_buffer_yield_on_full" {
+    let inp: [u8; 4] = [0x00u8, 0x01u8, 0x02u8, 0xFFu8]
+    let dec: Decoder = DecodeConfig.new(.Lsb, 7u8)
+        .with_yield_on_full_buffer(true)
+        .build()
+    let out: [u8; 3] = [0u8; 3]
+    let res: BufferResult = dec.decode_bytes(inp, mut out)
+    assert res.status.is_ok()
+    assert res.consumed_out == 3u64
+    assert out[0u64] == 0x00u8 && out[1u64] == 0x01u8 && out[2u64] == 0x02u8
+}
+
+test "upstream_progress_into_1byte_buffer_yield_on_full" {
+    let data: [u8; 8] = [42u8; 8]
+    let encoded: Vec<u8> = encode(.Lsb, 8u8, data)?
+    let dec: Decoder = DecodeConfig.new(.Lsb, 8u8)
+        .with_yield_on_full_buffer(true)
+        .build()
+    let result: Vec<u8> = Vec.new<u8>()
+    let pos: u64 = 0u64
+    let n: u64 = encoded.len()
+    let tmp: [u8; 1] = [0u8; 1]
+    while true {
+        let r: BufferResult = dec.decode_bytes(encoded.view_of()[pos..n], mut tmp)
+        pos += r.consumed_in
+        if r.consumed_out == 1u64 {
+            result.push(tmp[0u64])
+        }
+        match r.status {
+            .Ok(.Done) => break,
+            .Ok(.NoProgress) => {
+                if r.consumed_in == 0u64 && r.consumed_out == 0u64 {
+                    break
+                }
+            },
+            .Ok(.Ok) => {},
+            .Err(_) => break,
+        }
+    }
+    assert result.len() == 8u64
+    assert slices_eq(result.view_of(), data)
+}
+
+test "upstream_yield_on_full_fuzz_regression_and_small_buffers" {
+    // Exact 108-byte fuzz-minimized payload from tests/yield_on_full_regression.rs
+    let payload: [u8; 108] = [
+        126u8, 36u8, 74u8, 74u8, 74u8, 74u8, 74u8, 74u8, 74u8, 74u8, 74u8, 74u8,
+        74u8, 74u8, 74u8, 74u8, 74u8, 74u8, 74u8, 74u8, 74u8, 74u8, 74u8, 74u8,
+        74u8, 74u8, 74u8, 74u8, 74u8, 74u8, 74u8, 74u8, 74u8, 126u8, 44u8, 74u8,
+        74u8, 74u8, 74u8, 74u8, 74u8, 74u8, 74u8, 74u8, 127u8, 127u8, 127u8, 127u8,
+        127u8, 127u8, 127u8, 127u8, 127u8, 127u8, 127u8, 127u8, 127u8, 127u8, 127u8,
+        127u8, 127u8, 127u8, 127u8, 127u8, 127u8, 127u8, 127u8, 127u8, 127u8, 127u8,
+        127u8, 127u8, 127u8, 127u8, 127u8, 127u8, 127u8, 127u8, 127u8, 127u8, 127u8,
+        127u8, 127u8, 127u8, 127u8, 127u8, 127u8, 74u8, 74u8, 74u8, 74u8, 74u8, 74u8,
+        74u8, 74u8, 74u8, 74u8, 74u8, 74u8, 74u8, 74u8, 74u8, 74u8, 74u8, 74u8, 74u8,
+        126u8, 44u8,
+    ]
+    let encoded: Vec<u8> = encode(.Msb, 7u8, payload)?
+    let straight: Vec<u8> = decode(.Msb, 7u8, encoded.view_of())?
+    assert slices_eq(straight.view_of(), payload)
+
+    let buf_sizes: [u64; 12] = [1u64, 3u64, 7u64, 8u64, 9u64, 13u64, 15u64, 16u64, 17u64, 32u64, 64u64, 8192u64]
+    let bi: u64 = 0u64
+    while bi < 12u64 {
+        let got: Vec<u8> = stream_decode_chunked(.Msb, 7u8, false, true, encoded.view_of(), 8192u64, buf_sizes[bi])?
+        assert slices_eq(got.view_of(), payload)
+        bi += 1u64
+    }
+}
+
+test "upstream_yield_on_full_sweep_all_sizes" {
+    let size: u8 = 2u8
+    while size <= 12u8 {
+        let mask: u8 = if size >= 8u8 { 0xFFu8 } else { ((1u16 << size.to_u16()) - 1u16).to_u8() }
+        let data: Vec<u8> = Vec.with_capacity_u8(256u64)
+        let i: u64 = 0u64
+        while i < 256u64 {
+            data.push(i.to_u8() & mask)
+            i += 1u64
+        }
+
+        let e_msb: Vec<u8> = encode(.Msb, size, data.view_of())?
+        let e_lsb: Vec<u8> = encode(.Lsb, size, data.view_of())?
+        let e_tiff: Vec<u8> = encode_tiff(.Msb, size, data.view_of())?
+
+        let bufs: [u64; 6] = [1u64, 7u64, 8u64, 9u64, 16u64, 64u64]
+        let bi: u64 = 0u64
+        while bi < 6u64 {
+            let bs: u64 = bufs[bi]
+            let g1: Vec<u8> = stream_decode_chunked(.Msb, size, false, true, e_msb.view_of(), 1024u64, bs)?
+            assert slices_eq(g1.view_of(), data.view_of())
+            let g2: Vec<u8> = stream_decode_chunked(.Lsb, size, false, true, e_lsb.view_of(), 1024u64, bs)?
+            assert slices_eq(g2.view_of(), data.view_of())
+            let g3: Vec<u8> = stream_decode_chunked(.Msb, size, true, true, e_tiff.view_of(), 1024u64, bs)?
+            assert slices_eq(g3.view_of(), data.view_of())
+            bi += 1u64
+        }
+        size += 1u8
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 5. Upstream implicit_reset.rs & invalid_input_rejected (resumable encode error)
+// ---------------------------------------------------------------------------
+
+test "upstream_implicit_reset_missing_leading_clear" {
+    let data: Vec<u8> = make_mixed_payload(1024u64, 0x7Fu8)
+    let encoded: Vec<u8> = encode(.Lsb, 7u8, data.view_of())?
+    // Strip the 1st byte (initial 8-bit CLEAR code 0x80 for min_size=7 LSB).
+    assert encoded[0u64] == 0x80u8
+    let mangled: [u8] = encoded.view_of()[1u64..encoded.len()]
+
+    // With default implicit_reset = true, decoding succeeds identically!
+    let dec: Decoder = Decoder.new(.Lsb, 7u8)
+    let decoded: Vec<u8> = dec.decode(mangled)?
+    assert slices_eq(decoded.view_of(), data.view_of())
+
+    // With implicit_reset = false, missing initial CLEAR must fail InvalidCode!
+    let strict: Decoder = DecodeConfig.new(.Lsb, 7u8).with_implicit_reset(false).build()
+    let bad: Result<Vec<u8>, LzwError> = try strict.decode(mangled)
+    assert bad == .Err(.InvalidCode)
+}
+
+test "upstream_encoder_invalid_input_resumable_recovery" {
+    let bit_len: u8 = 2u8
+    let input: [u8; 3] = [0u8, 4u8, 0u8]
+    let target: [u8; 128] = [0u8; 128]
+    let enc: Encoder = Encoder.new(.Msb, bit_len)
+    enc.finish()
+
+    let r1: BufferResult = enc.encode_bytes(input, mut target)
+    assert r1.status == .Err(.InvalidCode)
+    assert r1.consumed_in == 1u64
+
+    let fixed_in: [u8; 2] = [1u8, 0u8]
+    let r2: BufferResult = enc.encode_bytes_at(fixed_in, mut target, r1.consumed_out)
+    assert r2.status == .Ok(.Done)
+    assert r2.consumed_in == 2u64
+
+    let total_out: u64 = r1.consumed_out + r2.consumed_out
+    let dec: Decoder = Decoder.new(.Msb, bit_len)
+    let decoded: Vec<u8> = dec.decode(target[0u64..total_out])?
+    let want: [u8; 3] = [0u8, 1u8, 0u8]
+    assert slices_eq(decoded.view_of(), want)
+}
+
+// ---------------------------------------------------------------------------
+// 6. Upstream roundtrip.rs & roundtrip_vec.rs (all sizes 2..=8, GIF/TIFF, LSB/MSB, 1-byte chunks)
+// ---------------------------------------------------------------------------
+
+test "upstream_roundtrip_all_sizes_2_to_8_gif_and_tiff_lsb_and_msb" {
+    let orders: [BitOrder; 2] = [.Lsb, .Msb]
+    let oi: u64 = 0u64
+    while oi < 2u64 {
+        let order: BitOrder = orders[oi]
+        let tiff_i: u64 = 0u64
+        while tiff_i < 2u64 {
+            let tiff: bool = tiff_i == 1u64
+            let sz: u8 = 2u8
+            while sz <= 8u8 {
+                let mask: u8 = if sz == 8u8 { 0xFFu8 } else { ((1u16 << sz.to_u16()) - 1u16).to_u8() }
+                // 6000 bytes forces multiple width bumps up to 12 bits AND dictionary CLEAR resets!
+                let data: Vec<u8> = make_mixed_payload(6000u64, mask)
+
+                let enc_cfg: EncodeConfig = if tiff {
+                    EncodeConfig.with_tiff_size_switch(order, sz)
+                } else {
+                    EncodeConfig.new(order, sz)
+                }
+                let dec_cfg: DecodeConfig = if tiff {
+                    DecodeConfig.with_tiff_size_switch(order, sz)
+                } else {
+                    DecodeConfig.new(order, sz)
+                }
+
+                let enc_obj: Encoder = enc_cfg.build()
+                let dec_obj: Decoder = dec_cfg.build()
+                let encoded: Vec<u8> = enc_obj.encode(data.view_of())?
+                let decoded: Vec<u8> = dec_obj.decode(encoded.view_of())?
+                assert slices_eq(decoded.view_of(), data.view_of())
+
+                let yielded: Vec<u8> = stream_decode_chunked(order, sz, tiff, true, encoded.view_of(), 128u64, 97u64)?
+                assert slices_eq(yielded.view_of(), data.view_of())
+
+                sz += 1u8
+            }
+            tiff_i += 1u64
+        }
+        oi += 1u64
+    }
+}
+
+test "upstream_roundtrip_1byte_streaming_chunks_all_flavors" {
+    let orders: [BitOrder; 2] = [.Lsb, .Msb]
+    let sizes: [u8; 4] = [2u8, 4u8, 7u8, 8u8]
+    let oi: u64 = 0u64
+    while oi < 2u64 {
+        let si: u64 = 0u64
+        while si < 4u64 {
+            let order: BitOrder = orders[oi]
+            let sz: u8 = sizes[si]
+            let mask: u8 = if sz == 8u8 { 0xFFu8 } else { ((1u16 << sz.to_u16()) - 1u16).to_u8() }
+            let data: Vec<u8> = make_mixed_payload(512u64, mask)
+
+            let tiff_i: u64 = 0u64
+            while tiff_i < 2u64 {
+                let tiff: bool = tiff_i == 1u64
+                let encoded: Vec<u8> = stream_encode_chunked(order, sz, tiff, data.view_of(), 1u64, 1u64)?
+                let decoded: Vec<u8> = stream_decode_chunked(order, sz, tiff, false, encoded.view_of(), 1u64, 1u64)?
+                assert slices_eq(decoded.view_of(), data.view_of())
+                tiff_i += 1u64
+            }
+            si += 1u64
+        }
+        oi += 1u64
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 7. Deferred CLEAR (full 4096-entry dictionary without CLEAR) & KwKwK (cScSc)
+// ---------------------------------------------------------------------------
+
+/// Emits a raw LSB-first LZW stream that fills the entire 4096-entry dictionary
+/// (from min_code_size=8) and keeps emitting 12-bit codes WITHOUT emitting CLEAR.
+@overflow(wrap)
+priv fn build_deferred_clear_lsb_stream(extra_codes: u64) -> (Vec<u8>, Vec<u8>) {
+    let stream: Vec<u8> = Vec.new<u8>()
+    let expected: Vec<u8> = Vec.new<u8>()
+    let bit_buf: u64 = 0u64
+    let bits: u8 = 0u8
+    let code_size: u8 = 9u8
+    let max_code: u16 = 511u16
+
+    // Emit initial CLEAR (256)
+    bit_buf = bit_buf | (256u64 << bits.to_u64())
+    bits += code_size
+
+    // Emit first literal byte 0
+    bit_buf = bit_buf | (0u64 << bits.to_u64())
+    bits += code_size
+    expected.push(0u8)
+
+    // Emit 3838 distinct 1-byte literal codes to derive entries 258..4095 (filling table to 4096).
+    let next_code: u16 = 258u16
+    let step: u64 = 1u64
+    while next_code < 4096u16 {
+        let b: u8 = ((step * 73u64 + (step >> 4u64)) & 0xFFu64).to_u8()
+        bit_buf = bit_buf | (b.to_u64() << bits.to_u64())
+        bits += code_size
+        expected.push(b)
+
+        while bits >= 8u8 {
+            stream.push(bit_buf.to_u8())
+            bit_buf = bit_buf >> 8u64
+            bits -= 8u8
+        }
+
+        if next_code >= max_code && code_size < 12u8 {
+            code_size += 1u8
+            max_code = (max_code << 1u16) | 1u16
+        }
+        next_code += 1u16
+        step += 1u64
+    }
+
+    // Table is now FULL (4096 entries, code_size = 12). Keep emitting 12-bit codes
+    // WITHOUT sending CLEAR — exercises deferred-clear full-table stability!
+    // Entry 258 is [expected[0], expected[1]] (2 bytes), plus base literals 0..255.
+    let e: u64 = 0u64
+    while e < extra_codes {
+        if (e & 1u64) == 0u64 {
+            // Emit derived code 258 = [expected[0], expected[1]]
+            bit_buf = bit_buf | (258u64 << bits.to_u64())
+            bits += 12u8
+            expected.push(expected[0u64])
+            expected.push(expected[1u64])
+        } else {
+            // Emit literal 0..5 (verifies initial entries 0..5 were never overwritten!)
+            let lit: u8 = (e % 6u64).to_u8()
+            bit_buf = bit_buf | (lit.to_u64() << bits.to_u64())
+            bits += 12u8
+            expected.push(lit)
+        }
+        while bits >= 8u8 {
+            stream.push(bit_buf.to_u8())
+            bit_buf = bit_buf >> 8u64
+            bits -= 8u8
+        }
+        e += 1u64
+    }
+
+    // Emit END (257) at 12 bits and flush remaining partial byte.
+    bit_buf = bit_buf | (257u64 << bits.to_u64())
+    bits += 12u8
+    while bits >= 8u8 {
+        stream.push(bit_buf.to_u8())
+        bit_buf = bit_buf >> 8u64
+        bits -= 8u8
+    }
+    if bits > 0u8 {
+        stream.push(bit_buf.to_u8())
+    }
+    (stream, expected)
+}
+
+test "deferred_clear_full_4096_table_without_clear_code" {
+    let (stream, expected) = build_deferred_clear_lsb_stream(200u64)
+    let dec: Decoder = Decoder.new(.Lsb, 8u8)
+    let decoded: Vec<u8> = dec.decode(stream.view_of())?
+    assert slices_eq(decoded.view_of(), expected.view_of())
+
+    // Also verify with tiny 13-byte output buffer to stress spill + full table!
+    let chunked: Vec<u8> = stream_decode_chunked(.Lsb, 8u8, false, false, stream.view_of(), 31u64, 13u64)?
+    assert slices_eq(chunked.view_of(), expected.view_of())
+}
+
+test "kwkwk_special_case_direct_and_spilled" {
+    // Classic KwKwK triggers: repeating single byte runs and "ababab..." / "banana"
+    let run_a: Vec<u8> = Vec.filled<u8>(2048u64, 0x41u8)
+    let banana: [u8] = "bananabananabananabananabanana_ababababababababababababababab"
+
+    let orders: [BitOrder; 2] = [.Lsb, .Msb]
+    let oi: u64 = 0u64
+    while oi < 2u64 {
+        let order: BitOrder = orders[oi]
+        let e1: Vec<u8> = encode(order, 8u8, run_a.view_of())?
+        let d1: Vec<u8> = decode(order, 8u8, e1.view_of())?
+        assert slices_eq(d1.view_of(), run_a.view_of())
+
+        // Tiny output buffer forces KwKwK into internal overflow buffer across boundaries!
+        let d1_tiny: Vec<u8> = stream_decode_chunked(order, 8u8, false, false, e1.view_of(), 7u64, 5u64)?
+        assert slices_eq(d1_tiny.view_of(), run_a.view_of())
+
+        let e2: Vec<u8> = encode(order, 8u8, banana)?
+        let d2: Vec<u8> = decode(order, 8u8, e2.view_of())?
+        assert slices_eq(d2.view_of(), banana)
+        let d2_tiny: Vec<u8> = stream_decode_chunked(order, 8u8, false, true, e2.view_of(), 3u64, 2u64)?
+        assert slices_eq(d2_tiny.view_of(), banana)
+
+        oi += 1u64
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 8. Reset reuse, empty inputs, high-entropy, anti-bomb limits, error paths
+// ---------------------------------------------------------------------------
+
+test "encoder_and_decoder_reset_reuse_bit_identical" {
+    let data: Vec<u8> = make_mixed_payload(4096u64, 0xFFu8)
+    let enc: Encoder = Encoder.new(.Msb, 8u8)
+    let dec: Decoder = Decoder.new(.Msb, 8u8)
+
+    let first_enc: Vec<u8> = enc.encode(data.view_of())?
+    let first_dec: Vec<u8> = dec.decode(first_enc.view_of())?
+    assert slices_eq(first_dec.view_of(), data.view_of())
+
+    // Reset and encode/decode again — must produce bit-identical streams!
+    let round: u64 = 0u64
+    while round < 3u64 {
+        enc.reset()
+        dec.reset()
+        let next_enc: Vec<u8> = enc.encode(data.view_of())?
+        assert slices_eq(next_enc.view_of(), first_enc.view_of())
+        let next_dec: Vec<u8> = dec.decode(next_enc.view_of())?
+        assert slices_eq(next_dec.view_of(), data.view_of())
+        round += 1u64
+    }
+}
+
+test "empty_input_high_entropy_and_to_slice_helpers" {
+    let orders: [BitOrder; 2] = [.Lsb, .Msb]
+    let oi: u64 = 0u64
+    while oi < 2u64 {
+        let order: BitOrder = orders[oi]
+        // Empty input roundtrip
+        let e_empty: Vec<u8> = encode(order, 8u8, [])?
+        let d_empty: Vec<u8> = decode(order, 8u8, e_empty.view_of())?
+        assert d_empty.len() == 0u64
+
+        // High-entropy incompressible payload (forces multiple full-table clears)
+        let hi: Vec<u8> = make_lfsr_bytes(8192u64, 0xFFu8)
+        let e_hi: Vec<u8> = encode(order, 8u8, hi.view_of())?
+        let d_hi: Vec<u8> = decode(order, 8u8, e_hi.view_of())?
+        assert slices_eq(d_hi.view_of(), hi.view_of())
+
+        // Direct slice-to-slice helpers
+        let enc_buf: [u8; 256] = [0u8; 256]
+        let dec_buf: [u8; 64] = [0u8; 64]
+        let msg: [u8] = "Direct zero-alloc slice-to-slice LZW!"
+        let enc_s: Encoder = Encoder.new(order, 8u8)
+        let clen: u64 = enc_s.encode_to_slice(msg, mut enc_buf)?
+        let dec_s: Decoder = Decoder.new(order, 8u8)
+        let dlen: u64 = dec_s.decode_to_slice(enc_buf[0u64..clen], mut dec_buf)?
+        assert dlen == msg.len()
+        assert slices_eq(dec_buf[0u64..dlen], msg)
+
+        // BufferOverflow when destination slice is too small
+        let tiny_dec: [u8; 5] = [0u8; 5]
+        let dec_ov: Decoder = Decoder.new(order, 8u8)
+        let ov: Result<u64, LzwError> = try dec_ov.decode_to_slice(enc_buf[0u64..clen], mut tiny_dec)
+        assert ov == .Err(.BufferOverflow)
+
+        oi += 1u64
+    }
+}
+
+test "anti_bomb_max_output_limit_and_error_paths" {
+    // Highly compressible 16 KiB zero run compresses to ~200 bytes (80x bomb ratio).
+    let bomb_raw: Vec<u8> = Vec.zeroed_u8(16_384u64)
+    let bomb_lzw: Vec<u8> = encode(.Lsb, 8u8, bomb_raw.view_of())?
+    assert bomb_lzw.len() < 400u64
+
+    // Rejects cleanly with OutputLimitExceeded before expanding past 1024 bytes.
+    let limited: Decoder = DecodeConfig.new(.Lsb, 8u8).with_max_output(1024u64).build()
+    let err_res: Result<Vec<u8>, LzwError> = try limited.decode(bomb_lzw.view_of())
+    assert err_res == .Err(.OutputLimitExceeded)
+
+    // Exact limit succeeds!
+    let exact: Decoder = DecodeConfig.new(.Lsb, 8u8).with_max_output(16_384u64).build()
+    let ok_res: Vec<u8> = exact.decode(bomb_lzw.view_of())?
+    assert ok_res.len() == 16_384u64
+
+    // Invalid code size (> 12) rejected cleanly by fallible constructors.
+    let bad_dec: Result<Decoder, LzwError> = try Decoder.try_new(.Msb, 13u8)
+    assert bad_dec.is_err()
+    let bad_enc: Result<Encoder, LzwError> = try Encoder.try_new(.Lsb, 14u8)
+    assert bad_enc.is_err()
+    let bad_tiff: Result<Decoder, LzwError> = try Decoder.try_with_tiff_size_switch(.Msb, 20u8)
+    assert bad_tiff.is_err()
+
+    // Code > next_code fails InvalidCode.
+    // For min_size=8 Lsb: 9-bit CLEAR (256 = 0x100), then 9-bit invalid code 300 (0x12C).
+    // Bits: [256 (9b)] [300 (9b)] -> byte0=0x00, byte1=(1 | (0x2C<<1))=0x59, byte2=(1<<1)=0x02
+    let invalid_stream: [u8; 3] = [0x00u8, 0x59u8, 0x02u8]
+    let bad_code: Result<Vec<u8>, LzwError> = try decode(.Lsb, 8u8, invalid_stream)
+    assert bad_code == .Err(.InvalidCode)
+
+    // Truncated stream (missing END marker): decode_bytes -> NoProgress, decode -> InvalidCode.
+    let trunc: [u8; 1] = [0x00u8]
+    let d_trunc: Decoder = Decoder.new(.Lsb, 8u8)
+    let out_trunc: [u8; 16] = [0u8; 16]
+    let r1: BufferResult = d_trunc.decode_bytes(trunc, mut out_trunc)
+    assert r1.consumed_in == 1u64
+    let r2: BufferResult = d_trunc.decode_bytes([], mut out_trunc)
+    assert r2.status == .Ok(.NoProgress)
+    let d_trunc2: Result<Vec<u8>, LzwError> = try decode(.Lsb, 8u8, trunc)
+    assert d_trunc2 == .Err(.InvalidCode)
+}
+
+test "table_derive_8byte_chunk_boundary_verification" {
+    // Ports upstream decode.rs `table_derive` unit test verifying exact 8-byte
+    // chunking across depths 1..17 (2 full 8-byte chunks + 1 tail byte).
+    let raw: Vec<u8> = Vec.with_capacity_u8(200u64)
+    // Construct a sequence that grows chain length > 16:
+    // [1], [1,0], [1,0,1], ... up to depth 17+
+    let k: u64 = 1u64
+    while k <= 20u64 {
+        raw.push(1u8)
+        let j: u64 = 0u64
+        while j < k {
+            raw.push((j & 15u64).to_u8())
+            j += 1u64
+        }
+        k += 1u64
+    }
+    let e_lsb: Vec<u8> = encode(.Lsb, 8u8, raw.view_of())?
+    let d_lsb: Vec<u8> = decode(.Lsb, 8u8, e_lsb.view_of())?
+    assert slices_eq(d_lsb.view_of(), raw.view_of())
+
+    let e_msb: Vec<u8> = encode(.Msb, 8u8, raw.view_of())?
+    let d_msb: Vec<u8> = decode(.Msb, 8u8, e_msb.view_of())?
+    assert slices_eq(d_msb.view_of(), raw.view_of())
+}
+
+test "tiff_early_change_boundary_diverges_from_standard" {
+    // Construct a 1024-byte payload that crosses the 511/512 code-width switch boundary.
+    // Standard MSB and TIFF early-change MSB must produce distinct bitstreams yet each
+    // round-trip cleanly with its matching decoder.
+    let data: Vec<u8> = make_mixed_payload(1024u64, 0xFFu8)
+    let std_bytes: Vec<u8> = encode(.Msb, 8u8, data.view_of())?
+    let tiff_bytes: Vec<u8> = encode_tiff(.Msb, 8u8, data.view_of())?
+    assert !slices_eq(std_bytes.view_of(), tiff_bytes.view_of())
+
+    let std_dec: Vec<u8> = decode(.Msb, 8u8, std_bytes.view_of())?
+    let tiff_dec: Vec<u8> = decode_tiff(.Msb, 8u8, tiff_bytes.view_of())?
+    assert slices_eq(std_dec.view_of(), data.view_of())
+    assert slices_eq(tiff_dec.view_of(), data.view_of())
+}
+
+test "decoder_restart_and_encoder_restart_control" {
+    let msg: [u8] = "restartable stream payload"
+    let enc: Encoder = Encoder.new(.Lsb, 8u8)
+    enc.finish()
+    assert enc.has_ended()
+    enc.restart()
+    assert !enc.has_ended()
+
+    let out: [u8; 128] = [0u8; 128]
+    let r1: BufferResult = enc.encode_bytes(msg[0u64..10u64], mut out)
+    assert r1.status == .Ok(.Ok)
+    assert r1.consumed_in == 10u64
+    enc.finish()
+    let r2: BufferResult = enc.encode_bytes_at(msg[10u64..msg.len()], mut out, r1.consumed_out)
+    assert r2.status == .Ok(.Done)
+    let total: u64 = r1.consumed_out + r2.consumed_out
+
+    let dec: Decoder = Decoder.new(.Lsb, 8u8)
+    let decoded: Vec<u8> = dec.decode(out[0u64..total])?
+    assert dec.has_ended()
+    assert slices_eq(decoded.view_of(), msg)
+
+    // Calling decode_bytes after END immediately returns Done with 0 consumed.
+    let probe: [u8; 4] = [0u8; 4]
+    let after_end: BufferResult = dec.decode_bytes([], mut probe)
+    assert after_end.status == .Ok(.Done)
+    assert after_end.consumed_in == 0u64 && after_end.consumed_out == 0u64
+
+    // Calling restart clears has_ended without dropping the table.
+    dec.restart()
+    assert !dec.has_ended()
+}
+
+test "empty_output_slice_behavior_yield_vs_non_yield" {
+    // Non-yield decoder with empty out slice still inspects the next code (detects END / buffers 1 code).
+    let comp: Vec<u8> = encode(.Lsb, 8u8, [])?
+    let dec_ny: Decoder = Decoder.new(.Lsb, 8u8)
+    let empty_out: [u8; 0] = []
+    let r_ny: BufferResult = dec_ny.decode_bytes(comp.view_of(), mut empty_out)
+    assert r_ny.status == .Ok(.Done)
+    assert dec_ny.has_ended()
+
+    // Yield-on-full decoder with empty out slice stops immediately without consuming trailing garbage.
+    let dec_y: Decoder = DecodeConfig.new(.Lsb, 8u8).with_yield_on_full_buffer(true).build()
+    let garbage: [u8; 4] = [0xFFu8, 0xFFu8, 0xFFu8, 0xFFu8]
+    let r_y: BufferResult = dec_y.decode_bytes(garbage, mut empty_out)
+    assert r_y.status == .Ok(.Ok)
+    assert r_y.consumed_in == 0u64
+    assert r_y.consumed_out == 0u64
+}

@@ -1,0 +1,238 @@
+/// Core types, configuration builders, status/error enums, and constants for
+/// `weezl_lzw` (variable-width LZW codec with GIF LSB-first and TIFF MSB-first
+/// bit orders and `weezl 0.2.1` semantic parity).
+namespace weezl_lzw
+
+/// Maximum LZW code bit width supported by GIF and TIFF (`12` bits).
+pub const MAX_CODESIZE: u8 = 12u8
+
+/// Maximum dictionary capacity (`1 << 12 = 4096` entries).
+pub const MAX_ENTRIES: u64 = 4096u64
+
+/// Bitmask for indexing into fixed `4096`-entry tables (`MAX_ENTRIES - 1`).
+priv const TABLE_MASK: u64 = 4095u64
+
+/// The order in which bits are packed into and unpacked from bytes.
+@derive(Copy, Eq)
+pub enum BitOrder {
+    /// Least significant bit first (GIF standard).
+    Lsb,
+    /// Most significant bit first (TIFF standard).
+    Msb,
+}
+
+/// Outcome status of a streaming coding call (`decode_bytes` / `encode_bytes`).
+@derive(Copy, Eq)
+pub enum LzwStatus {
+    /// Progress was made (input consumed, output written, or internal state advanced).
+    Ok,
+    /// No bytes were read or written and no internal state advanced.
+    ///
+    /// If the caller cannot supply more input or output room, the stream is truncated
+    /// or stalled.
+    NoProgress,
+    /// An end-of-information (`END`) marker was reached and all buffered output has
+    /// been flushed.
+    Done,
+}
+
+/// Error kind returned on invalid LZW input, configuration, or output bounds.
+@derive(Copy, Eq)
+pub enum LzwError {
+    /// Invalid LZW code: during decoding, a code larger than the current table size
+    /// or a missing end marker in one-shot `decode`; during encoding, an input byte
+    /// `>= (1 << min_code_size)` for `min_code_size < 8`.
+    InvalidCode,
+    /// Decoded output exceeded the configured anti-bomb maximum byte limit.
+    OutputLimitExceeded,
+    /// Supplied `min_code_size` exceeded `MAX_CODESIZE` (`12`).
+    InvalidCodeSize,
+    /// Supplied destination slice could not hold the complete output.
+    BufferOverflow,
+}
+
+/// Result of a single streaming `decode_bytes` or `encode_bytes` call.
+@derive(Copy, Eq)
+pub struct BufferResult {
+    /// Number of bytes consumed from the input slice.
+    pub consumed_in: u64,
+    /// Number of bytes written to the output slice.
+    pub consumed_out: u64,
+    /// Coding status or error after the call.
+    pub status: Result<LzwStatus, LzwError>,
+}
+
+/// Configuration builder for constructing a `Decoder`.
+@derive(Copy, Eq)
+pub struct DecodeConfig {
+    /// Bit packing order (`Lsb` for GIF, `Msb` for TIFF).
+    pub order: BitOrder,
+    /// Minimum symbol bit width (`0..=12`; typically `2..=8`).
+    pub min_code_size: u8,
+    /// Whether to apply the TIFF early-change code-width switch quirk.
+    pub tiff_size_switch: bool,
+    /// Stop fetching symbols immediately when the caller's output slice fills
+    /// (`libtiff` compatibility when streams omit an explicit `END` code).
+    pub yield_on_full: bool,
+    /// Allow streams that begin with a data symbol without an initial `CLEAR` code.
+    pub implicit_reset: bool,
+    /// Optional maximum output byte limit for one-shot `decode` (`0` = unlimited).
+    pub max_output: u64,
+}
+
+/// Configuration builder for constructing an `Encoder`.
+@derive(Copy, Eq)
+pub struct EncodeConfig {
+    /// Bit packing order (`Lsb` for GIF, `Msb` for TIFF).
+    pub order: BitOrder,
+    /// Minimum symbol bit width (`0..=12`; typically `2..=8`).
+    pub min_code_size: u8,
+    /// Whether to apply the TIFF early-change code-width switch quirk.
+    pub tiff_size_switch: bool,
+}
+
+/// Creates a standard (GIF-compatible) decoder configuration.
+pub fn DecodeConfig.new(order: BitOrder, min_code_size: u8) -> DecodeConfig
+    requires min_code_size <= MAX_CODESIZE {
+    DecodeConfig {
+        order: order,
+        min_code_size: min_code_size,
+        tiff_size_switch: false,
+        yield_on_full: false,
+        implicit_reset: true,
+        max_output: 0u64,
+    }
+}
+
+/// Fallible constructor for a standard decoder configuration.
+pub fn DecodeConfig.try_new(order: BitOrder, min_code_size: u8) -> DecodeConfig fails { LzwError } {
+    if min_code_size > MAX_CODESIZE {
+        fail .InvalidCodeSize
+    }
+    DecodeConfig {
+        order: order,
+        min_code_size: min_code_size,
+        tiff_size_switch: false,
+        yield_on_full: false,
+        implicit_reset: true,
+        max_output: 0u64,
+    }
+}
+
+/// Creates a TIFF early-change decoder configuration.
+pub fn DecodeConfig.with_tiff_size_switch(order: BitOrder, min_code_size: u8) -> DecodeConfig
+    requires min_code_size <= MAX_CODESIZE {
+    DecodeConfig {
+        order: order,
+        min_code_size: min_code_size,
+        tiff_size_switch: true,
+        yield_on_full: false,
+        implicit_reset: true,
+        max_output: 0u64,
+    }
+}
+
+/// Fallible constructor for a TIFF early-change decoder configuration.
+pub fn DecodeConfig.try_with_tiff_size_switch(order: BitOrder, min_code_size: u8) -> DecodeConfig fails { LzwError } {
+    if min_code_size > MAX_CODESIZE {
+        fail .InvalidCodeSize
+    }
+    DecodeConfig {
+        order: order,
+        min_code_size: min_code_size,
+        tiff_size_switch: true,
+        yield_on_full: false,
+        implicit_reset: true,
+        max_output: 0u64,
+    }
+}
+
+/// Enables or disables immediate yield when the output buffer fills (`libtiff` mode).
+pub fn DecodeConfig.with_yield_on_full_buffer(cfg: DecodeConfig, do_yield: bool) -> DecodeConfig {
+    DecodeConfig {
+        order: cfg.order,
+        min_code_size: cfg.min_code_size,
+        tiff_size_switch: cfg.tiff_size_switch,
+        yield_on_full: do_yield,
+        implicit_reset: cfg.implicit_reset,
+        max_output: cfg.max_output,
+    }
+}
+
+/// Enables or disables implicit reset when a stream starts without an initial `CLEAR` code.
+pub fn DecodeConfig.with_implicit_reset(cfg: DecodeConfig, allow: bool) -> DecodeConfig {
+    DecodeConfig {
+        order: cfg.order,
+        min_code_size: cfg.min_code_size,
+        tiff_size_switch: cfg.tiff_size_switch,
+        yield_on_full: cfg.yield_on_full,
+        implicit_reset: allow,
+        max_output: cfg.max_output,
+    }
+}
+
+/// Configures an anti-bomb maximum output byte limit for `Decoder.decode` (`0` = unlimited).
+pub fn DecodeConfig.with_max_output(cfg: DecodeConfig, limit: u64) -> DecodeConfig {
+    DecodeConfig {
+        order: cfg.order,
+        min_code_size: cfg.min_code_size,
+        tiff_size_switch: cfg.tiff_size_switch,
+        yield_on_full: cfg.yield_on_full,
+        implicit_reset: cfg.implicit_reset,
+        max_output: limit,
+    }
+}
+
+/// Builds a `Decoder` from this configuration.
+pub fn DecodeConfig.build(cfg: DecodeConfig) -> Decoder {
+    Decoder.from_config(cfg)
+}
+
+/// Creates a standard (GIF-compatible) encoder configuration.
+pub fn EncodeConfig.new(order: BitOrder, min_code_size: u8) -> EncodeConfig
+    requires min_code_size <= MAX_CODESIZE {
+    EncodeConfig {
+        order: order,
+        min_code_size: min_code_size,
+        tiff_size_switch: false,
+    }
+}
+
+/// Fallible constructor for a standard encoder configuration.
+pub fn EncodeConfig.try_new(order: BitOrder, min_code_size: u8) -> EncodeConfig fails { LzwError } {
+    if min_code_size > MAX_CODESIZE {
+        fail .InvalidCodeSize
+    }
+    EncodeConfig {
+        order: order,
+        min_code_size: min_code_size,
+        tiff_size_switch: false,
+    }
+}
+
+/// Creates a TIFF early-change encoder configuration.
+pub fn EncodeConfig.with_tiff_size_switch(order: BitOrder, min_code_size: u8) -> EncodeConfig
+    requires min_code_size <= MAX_CODESIZE {
+    EncodeConfig {
+        order: order,
+        min_code_size: min_code_size,
+        tiff_size_switch: true,
+    }
+}
+
+/// Fallible constructor for a TIFF early-change encoder configuration.
+pub fn EncodeConfig.try_with_tiff_size_switch(order: BitOrder, min_code_size: u8) -> EncodeConfig fails { LzwError } {
+    if min_code_size > MAX_CODESIZE {
+        fail .InvalidCodeSize
+    }
+    EncodeConfig {
+        order: order,
+        min_code_size: min_code_size,
+        tiff_size_switch: true,
+    }
+}
+
+/// Builds an `Encoder` from this configuration.
+pub fn EncodeConfig.build(cfg: EncodeConfig) -> Encoder {
+    Encoder.from_config(cfg)
+}

@@ -1,0 +1,1127 @@
+/// Variable-width LZW decoder with 8-byte-packed `u64` streaming suffix chunks,
+/// 6-code burst decoding, 64-bit LSB/MSB bit refill, O(1) dictionary reset, and
+/// zero-allocation streaming `decode_bytes`.
+namespace weezl_lzw
+
+/// Number of codes peeked per burst from the 64-bit bit buffer.
+priv const DECODE_BURST: u64 = 6u64
+
+/// Size of the internal word overflow buffer (`MAX_ENTRIES + 2`).
+priv const WORD_BUF_LEN: u64 = 4098u64
+
+/// Default chunk size when growing a `Vec<u8>` in `decode` / `decode_into`.
+priv const DECODE_VEC_CHUNK: u64 = 8192u64
+
+/// Sans-IO variable-width LZW decoder supporting GIF (LSB-first) and TIFF
+/// (MSB-first, standard or early-change) streams.
+///
+/// All internal tables (`4096`-entry 8-byte-packed suffix array, prefix links,
+/// first bytes, depths, and `4098`-byte overflow buffer) are allocated once on
+/// construction and reused across `decode_bytes` and `reset` with zero heap
+/// allocations.
+pub struct Decoder {
+    /// Bit order (`Lsb` or `Msb`).
+    pub order: BitOrder,
+    /// Minimum symbol bit width (`0..=12`).
+    pub min_code_size: u8,
+    /// TIFF early-change code-width switch flag.
+    pub tiff_size_switch: bool,
+    /// Yield immediately when the caller's output buffer becomes full.
+    pub yield_on_full: bool,
+    /// Allow streams that begin without an explicit initial `CLEAR` code.
+    pub implicit_reset: bool,
+    /// Optional anti-bomb output limit for `decode` (`0` = unlimited).
+    pub max_output: u64,
+    priv bit_buf: u64,
+    priv bits: u8,
+    priv code_size: u8,
+    priv code_mask: u16,
+    priv suffixes: Vec<u64>,
+    priv prevs: Vec<u16>,
+    priv firsts: Vec<u8>,
+    priv depths: Vec<u16>,
+    priv table_len: u64,
+    priv table_init: bool,
+    priv clear_code: u16,
+    priv end_code: u16,
+    priv next_code: u16,
+    priv has_last: bool,
+    priv last_code: u16,
+    priv last_first: u8,
+    priv has_ended: bool,
+    priv buf: Vec<u8>,
+    priv buf_read: u64,
+    priv buf_write: u64,
+}
+
+/// Creates a standard (GIF-compatible) LZW decoder for `min_code_size` in `0..=12`.
+pub fn Decoder.new(order: BitOrder, min_code_size: u8) -> Decoder
+    requires min_code_size <= MAX_CODESIZE {
+    Decoder.from_config(DecodeConfig.new(order, min_code_size))
+}
+
+/// Fallible constructor for a standard LZW decoder.
+pub fn Decoder.try_new(order: BitOrder, min_code_size: u8) -> Decoder fails { LzwError } {
+    let cfg: DecodeConfig = DecodeConfig.try_new(order, min_code_size)?
+    Decoder.from_config(cfg)
+}
+
+/// Creates a TIFF early-change LZW decoder for `min_code_size` in `0..=12`.
+pub fn Decoder.with_tiff_size_switch(order: BitOrder, min_code_size: u8) -> Decoder
+    requires min_code_size <= MAX_CODESIZE {
+    Decoder.from_config(DecodeConfig.with_tiff_size_switch(order, min_code_size))
+}
+
+/// Fallible constructor for a TIFF early-change LZW decoder.
+pub fn Decoder.try_with_tiff_size_switch(order: BitOrder, min_code_size: u8) -> Decoder fails { LzwError } {
+    let cfg: DecodeConfig = DecodeConfig.try_with_tiff_size_switch(order, min_code_size)?
+    Decoder.from_config(cfg)
+}
+
+/// Constructs a `Decoder` from a `DecodeConfig`.
+pub fn Decoder.from_config(cfg: DecodeConfig) -> Decoder {
+    let clear_code: u16 = 1u16 << cfg.min_code_size.to_u16()
+    let end_code: u16 = clear_code + 1u16
+    let next_code: u16 = clear_code + 2u16
+    let init_code_size: u8 = cfg.min_code_size + 1u8
+    let init_code_mask: u16 = (1u16 << init_code_size.to_u16()) - 1u16
+
+    let suffixes: Vec<u64> = Vec.filled<u64>(MAX_ENTRIES, 0u64)
+    let prevs: Vec<u16> = Vec.filled<u16>(MAX_ENTRIES, 0u16)
+    let firsts: Vec<u8> = Vec.filled<u8>(MAX_ENTRIES, 0u8)
+    let depths: Vec<u16> = Vec.filled<u16>(MAX_ENTRIES, 0u16)
+
+    // Pre-populate base alphabet entries once; CLEAR and reset never overwrite them.
+    let base_count: u64 = if clear_code.to_u64() < MAX_ENTRIES {
+        clear_code.to_u64()
+    } else {
+        MAX_ENTRIES
+    }
+    let i: u64 = 0u64
+    while i < base_count {
+        let b: u8 = i.to_u8()
+        suffixes[i] = b.to_u64()
+        firsts[i] = b
+        depths[i] = 1u16
+        i += 1u64
+    }
+
+    let dec: Decoder = Decoder {
+        order: cfg.order,
+        min_code_size: cfg.min_code_size,
+        tiff_size_switch: cfg.tiff_size_switch,
+        yield_on_full: cfg.yield_on_full,
+        implicit_reset: cfg.implicit_reset,
+        max_output: cfg.max_output,
+        bit_buf: 0u64,
+        bits: 0u8,
+        code_size: init_code_size,
+        code_mask: init_code_mask,
+        suffixes: suffixes,
+        prevs: prevs,
+        firsts: firsts,
+        depths: depths,
+        table_len: 0u64,
+        table_init: false,
+        clear_code: clear_code,
+        end_code: end_code,
+        next_code: next_code,
+        has_last: false,
+        last_code: 0u16,
+        last_first: 0u8,
+        has_ended: false,
+        buf: Vec.zeroed_u8(WORD_BUF_LEN),
+        buf_read: 0u64,
+        buf_write: 0u64,
+    }
+    bump_initial_decode_size(mut dec)
+    dec
+}
+
+/// Returns `true` if an `END` marker has already been decoded.
+pub fn Decoder.has_ended(dec: Decoder) -> bool {
+    dec.has_ended
+}
+
+/// Clears the ended flag without resetting the code table, allowing continuation
+/// after an `END` code.
+pub fn Decoder.restart(mut dec: Decoder) {
+    dec.has_ended = false
+}
+
+/// Resets all decoder state in O(1) time without releasing or reallocating buffers.
+pub fn Decoder.reset(mut dec: Decoder) {
+    dec.bit_buf = 0u64
+    dec.bits = 0u8
+    dec.code_size = dec.min_code_size + 1u8
+    dec.code_mask = (1u16 << dec.code_size.to_u16()) - 1u16
+    dec.next_code = dec.clear_code + 2u16
+    dec.table_len = 0u64
+    dec.table_init = false
+    dec.has_last = false
+    dec.last_code = 0u16
+    dec.last_first = 0u8
+    dec.has_ended = false
+    dec.buf_read = 0u64
+    dec.buf_write = 0u64
+    bump_initial_decode_size(mut dec)
+}
+
+@inline(always)
+priv fn bump_initial_decode_size(mut dec: Decoder) {
+    let tiff_adj: u16 = if dec.tiff_size_switch { 1u16 } else { 0u16 }
+    if dec.end_code > dec.code_mask - tiff_adj && dec.code_size < MAX_CODESIZE {
+        dec.code_size += 1u8
+        dec.code_mask = (dec.code_mask << 1u16) | 1u16
+    }
+}
+
+/// Writes exact `n` (`1..=8`) low bytes of `val` into `out[pos..pos + n]` with
+/// zero overwrite past `pos + n`.
+@inline(always)
+@overflow(wrap)
+priv fn write_tail_u64(mut out: [u8], pos: u64, val: u64, n: u64) {
+    if n == 8u64 {
+        std.bytes.store_u64_le_slice(mut out, pos, val)
+    } else if n >= 4u64 {
+        std.bytes.store_u32_le_slice(mut out, pos, val.to_u32())
+        if n > 4u64 {
+            let shift: u64 = (n - 4u64) << 3u64
+            std.bytes.store_u32_le_slice(mut out, pos + n - 4u64, (val >> shift).to_u32())
+        }
+    } else if n >= 2u64 {
+        std.bytes.store_u16_le_slice(mut out, pos, val.to_u16())
+        if n == 3u64 {
+            out[pos + 2u64] = (val >> 16u64).to_u8()
+        }
+    } else {
+        out[pos] = val.to_u8()
+    }
+}
+
+/// Copies `count` bytes from `src[src_off..src_off + count]` into
+/// `dst[dst_off..dst_off + count]` using 8-byte word moves and exact tail writes.
+@inline
+@overflow(wrap)
+priv fn copy_slice_range(mut dst: [u8], dst_off: u64, src: [u8], src_off: u64, count: u64) {
+    let i: u64 = 0u64
+    if count >= 8u64 {
+        let end8: u64 = count - 8u64
+        while i <= end8 {
+            let w: u64 = std.bytes.load_u64_le(src, src_off + i)
+            std.bytes.store_u64_le_slice(mut dst, dst_off + i, w)
+            i += 8u64
+        }
+    }
+    while i < count {
+        dst[dst_off + i] = src[src_off + i]
+        i += 1u64
+    }
+}
+
+/// Reconstructs `code` of length `len` (`1 <= len <= 4096`) into
+/// `out[dst_pos..]` using branch-free 8-byte `u64` stores when `out` has at
+/// least `len + 8` bytes of room (may write up to 7 uncommitted slack bytes past
+/// `dst_pos + len`), returning the first byte.
+@inline(always)
+@overflow(wrap)
+priv fn reconstruct_fast(
+    suffixes: [u64],
+    prevs: [u16],
+    firsts: [u8],
+    code: u16,
+    mut out: [u8],
+    dst_pos: u64,
+    len: u64,
+) -> u8 {
+    let idx: u64 = code.to_u64() & TABLE_MASK
+    let first: u8 = firsts[idx]
+    let suf: u64 = suffixes[idx]
+    if len <= 8u64 {
+        std.bytes.store_u64_le_slice(mut out, dst_pos, suf)
+        return first
+    }
+    let num_chunks: u64 = (len + 7u64) >> 3u64
+    let p: u64 = dst_pos + ((num_chunks - 1u64) << 3u64)
+    std.bytes.store_u64_le_slice(mut out, p, suf)
+    let c: u64 = prevs[idx].to_u64() & TABLE_MASK
+    while p > dst_pos {
+        p -= 8u64
+        std.bytes.store_u64_le_slice(mut out, p, suffixes[c])
+        c = prevs[c].to_u64() & TABLE_MASK
+    }
+    first
+}
+
+/// Reconstructs `code` of exact length `len` (`1 <= len <= 4096`) into
+/// `out[dst_pos..dst_pos + len]` using 8-byte suffix chunks and returns its
+/// first byte.
+@inline(always)
+@overflow(wrap)
+priv fn reconstruct_into(
+    suffixes: [u64],
+    prevs: [u16],
+    firsts: [u8],
+    code: u16,
+    mut out: [u8],
+    dst_pos: u64,
+    len: u64,
+) -> u8 {
+    let idx: u64 = code.to_u64() & TABLE_MASK
+    let first: u8 = firsts[idx]
+    let suf: u64 = suffixes[idx]
+    if len <= 8u64 {
+        write_tail_u64(mut out, dst_pos, suf, len)
+        return first
+    }
+    let tail_len: u64 = ((len - 1u64) & 7u64) + 1u64
+    let p: u64 = dst_pos + len - tail_len
+    write_tail_u64(mut out, p, suf, tail_len)
+    let c: u64 = prevs[idx].to_u64() & TABLE_MASK
+    while p > dst_pos {
+        p -= 8u64
+        std.bytes.store_u64_le_slice(mut out, p, suffixes[c])
+        c = prevs[c].to_u64() & TABLE_MASK
+    }
+    first
+}
+
+/// Appends one derived entry `(parent_code, byte)` to the 8-byte-packed decode table.
+@inline(always)
+@overflow(wrap)
+priv fn table_derive_one(
+    mut suffixes: [u64],
+    mut prevs: [u16],
+    mut firsts: [u8],
+    mut depths: [u16],
+    table_len: u64,
+    parent_code: u16,
+    parent_first: u8,
+    byte: u8,
+) -> u64 {
+    let idx: u64 = table_len & TABLE_MASK
+    let parent: u64 = parent_code.to_u64() & TABLE_MASK
+    let pdepth: u16 = depths[parent]
+    let pos: u64 = (pdepth & 7u16).to_u64()
+    if pos > 0u64 {
+        suffixes[idx] = suffixes[parent] | (byte.to_u64() << (pos << 3u64))
+        prevs[idx] = prevs[parent]
+    } else {
+        suffixes[idx] = byte.to_u64()
+        prevs[idx] = parent_code
+    }
+    firsts[idx] = parent_first
+    depths[idx] = pdepth + 1u16
+    table_len + 1u64
+}
+
+/// Refills the LSB-first 64-bit bit buffer from `inp[inp_pos..inp_len]`,
+/// returning `(bit_buf, bits, inp_pos)`.
+@inline(always)
+@overflow(wrap)
+priv fn refill_lsb(
+    inp: [u8],
+    inp_len: u64,
+    inp_pos0: u64,
+    bit_buf0: u64,
+    bits0: u8,
+) -> (u64, u8, u64) {
+    let bit_buf: u64 = bit_buf0
+    let bits: u8 = bits0
+    let inp_pos: u64 = inp_pos0
+    if bits <= 56u8 {
+        let avail: u64 = inp_len - inp_pos
+        if avail >= 8u64 {
+            let raw: u64 = std.bytes.load_u64_le(inp, inp_pos)
+            let drop: u64 = ((bits + 7u8) & 56u8).to_u64()
+            let add_bits: u64 = 64u64 - drop
+            let clean: u64 = raw & (0xFFFF_FFFF_FFFF_FFFFu64 >> drop)
+            bit_buf = bit_buf | (clean << bits.to_u64())
+            inp_pos += add_bits >> 3u64
+            bits += add_bits.to_u8()
+        } else {
+            while bits <= 56u8 && inp_pos < inp_len {
+                bit_buf = bit_buf | (inp[inp_pos].to_u64() << bits.to_u64())
+                inp_pos += 1u64
+                bits += 8u8
+            }
+        }
+    }
+    (bit_buf, bits, inp_pos)
+}
+
+/// Refills the MSB-first 64-bit bit buffer from `inp[inp_pos..inp_len]`,
+/// returning `(bit_buf, bits, inp_pos)`.
+@inline(always)
+@overflow(wrap)
+priv fn refill_msb(
+    inp: [u8],
+    inp_len: u64,
+    inp_pos0: u64,
+    bit_buf0: u64,
+    bits0: u8,
+) -> (u64, u8, u64) {
+    let bit_buf: u64 = bit_buf0
+    let bits: u8 = bits0
+    let inp_pos: u64 = inp_pos0
+    if bits <= 56u8 {
+        let avail: u64 = inp_len - inp_pos
+        if avail >= 8u64 {
+            let raw: u64 = std.bytes.load_u64_be(inp, inp_pos)
+            let drop: u64 = ((bits + 7u8) & 56u8).to_u64()
+            let add_bits: u64 = 64u64 - drop
+            let clean: u64 = raw & (0xFFFF_FFFF_FFFF_FFFFu64 << drop)
+            bit_buf = bit_buf | (clean >> bits.to_u64())
+            inp_pos += add_bits >> 3u64
+            bits += add_bits.to_u8()
+        } else {
+            while bits <= 56u8 && inp_pos < inp_len {
+                let shift: u64 = (56u8 - bits).to_u64()
+                bit_buf = bit_buf | (inp[inp_pos].to_u64() << shift)
+                inp_pos += 1u64
+                bits += 8u8
+            }
+        }
+    }
+    (bit_buf, bits, inp_pos)
+}
+
+/// Consumes `count` codes of width `code_size` from the LSB-first bit buffer.
+@inline(always)
+@overflow(wrap)
+priv fn consume_lsb(bit_buf: u64, bits: u8, code_size: u8, count: u64) -> (u64, u8) {
+    let drop_bits: u8 = (code_size.to_u64() * count).to_u8()
+    let next_buf: u64 = if drop_bits >= bits { 0u64 } else { bit_buf >> drop_bits.to_u64() }
+    (next_buf, bits - drop_bits)
+}
+
+/// Consumes `count` codes of width `code_size` from the MSB-first bit buffer.
+@inline(always)
+@overflow(wrap)
+priv fn consume_msb(bit_buf: u64, bits: u8, code_size: u8, count: u64) -> (u64, u8) {
+    let drop_bits: u8 = (code_size.to_u64() * count).to_u8()
+    let next_buf: u64 = if drop_bits >= bits { 0u64 } else { bit_buf << drop_bits.to_u64() }
+    (next_buf, bits - drop_bits)
+}
+
+/// Drains buffered overflow bytes from `dec.buf` into `out[out_pos..out_len]`,
+/// returning the updated `out_pos`.
+@inline
+priv fn drain_overflow_buf(mut dec: Decoder, mut out: [u8], out_pos0: u64, out_len: u64) -> u64 {
+    let remain: u64 = dec.buf_write - dec.buf_read
+    if remain == 0u64 {
+        return out_pos0
+    }
+    let avail: u64 = out_len - out_pos0
+    if avail == 0u64 {
+        return out_pos0
+    }
+    let take: u64 = if remain < avail { remain } else { avail }
+    copy_slice_range(mut out, out_pos0, dec.buf.view_of(), dec.buf_read, take)
+    dec.buf_read += take
+    out_pos0 + take
+}
+
+/// Specialized streaming decode loop parameterized by bit order (LSB vs MSB),
+/// writing into `out[out_start..out.len()]` with zero heap allocations.
+@inline(always)
+@overflow(wrap)
+priv fn decode_bytes_core(
+    mut dec: Decoder,
+    inp: [u8],
+    mut out: [u8],
+    out_start: u64,
+    is_msb: bool,
+) -> BufferResult {
+    if dec.has_ended {
+        return BufferResult {
+            consumed_in: 0u64,
+            consumed_out: 0u64,
+            status: .Ok(.Done),
+        }
+    }
+
+    let inp_len: u64 = inp.len()
+    let out_len: u64 = out.len()
+    let inp_pos: u64 = 0u64
+    let out_pos: u64 = out_start
+    let status: Result<LzwStatus, LzwError> = .Ok(.Ok)
+    let reconstructed_another: bool = false
+
+    // First drain any pending bytes from the internal overflow buffer.
+    if dec.buf_read < dec.buf_write {
+        if out_pos >= out_len {
+            return BufferResult {
+                consumed_in: 0u64,
+                consumed_out: 0u64,
+                status: .Ok(.NoProgress),
+            }
+        }
+        out_pos = drain_overflow_buf(mut dec, mut out, out_pos, out_len)
+        if dec.buf_read < dec.buf_write {
+            return BufferResult {
+                consumed_in: 0u64,
+                consumed_out: out_pos - out_start,
+                status: .Ok(.Ok),
+            }
+        }
+    }
+
+    let clear_code: u16 = dec.clear_code
+    let end_code: u16 = dec.end_code
+    let tiff_adj: u16 = if dec.tiff_size_switch { 1u16 } else { 0u16 }
+    let yield_on_full: bool = dec.yield_on_full
+    let implicit_reset: bool = dec.implicit_reset
+
+    let bit_buf: u64 = dec.bit_buf
+    let bits: u8 = dec.bits
+    let code_size: u8 = dec.code_size
+    let code_mask: u16 = dec.code_mask
+    let next_code: u16 = dec.next_code
+    let table_len: u64 = dec.table_len
+    let table_init: bool = dec.table_init
+    let has_last: bool = dec.has_last
+    let last_code: u16 = dec.last_code
+    let last_first: u8 = dec.last_first
+    let has_ended: bool = false
+    let buf_read: u64 = dec.buf_read
+    let buf_write: u64 = dec.buf_write
+
+    let burst: [u16; 6] = [0u16; 6]
+    let burst_first: [u8; 6] = [0u8; 6]
+
+    // Hoist table and overflow buffer slice views once outside the hot loops so
+    // LLVM keeps base pointers in registers and eliminates repeated length checks.
+    let sufs: [u64] = dec.suffixes.slice_mut(0u64, MAX_ENTRIES)
+    let prs: [u16] = dec.prevs.slice_mut(0u64, MAX_ENTRIES)
+    let frs: [u8] = dec.firsts.slice_mut(0u64, MAX_ENTRIES)
+    let dps: [u16] = dec.depths.slice_mut(0u64, MAX_ENTRIES)
+    let buf_slice: [u8] = dec.buf.slice_mut(0u64, WORD_BUF_LEN)
+
+    let outer_done: bool = false
+    while !outer_done {
+        if yield_on_full && out_pos == out_len {
+            break
+        }
+
+        // Phase 1: Initial symbol (start of stream or immediately after CLEAR).
+        if !has_last {
+            if bits < code_size {
+                if is_msb {
+                    let (nb, nbits, np) = refill_msb(inp, inp_len, inp_pos, bit_buf, bits)
+                    bit_buf = nb
+                    bits = nbits
+                    inp_pos = np
+                } else {
+                    let (nb, nbits, np) = refill_lsb(inp, inp_len, inp_pos, bit_buf, bits)
+                    bit_buf = nb
+                    bits = nbits
+                    inp_pos = np
+                }
+            }
+            if bits < code_size {
+                if out_pos == out_start && inp_pos == 0u64 && !reconstructed_another {
+                    status = .Ok(.NoProgress)
+                }
+                break
+            }
+
+            let init_code: u16 = if is_msb {
+                let rot: u64 = bit_buf.rotate_left(code_size.to_u64())
+                let mask64: u64 = code_mask.to_u64()
+                bit_buf = rot & (mask64 ^ 0xFFFF_FFFF_FFFF_FFFFu64)
+                bits -= code_size
+                (rot & mask64).to_u16()
+            } else {
+                let mask64: u64 = code_mask.to_u64()
+                let c: u16 = (bit_buf & mask64).to_u16()
+                bit_buf = bit_buf >> code_size.to_u64()
+                bits -= code_size
+                c
+            }
+
+            if init_code == clear_code {
+                code_size = dec.min_code_size + 1u8
+                code_mask = (1u16 << code_size.to_u16()) - 1u16
+                next_code = clear_code + 2u16
+                table_len = next_code.to_u64()
+                table_init = true
+                if end_code > code_mask - tiff_adj && code_size < MAX_CODESIZE {
+                    code_size += 1u8
+                    code_mask = (code_mask << 1u16) | 1u16
+                }
+                continue
+            }
+
+            if init_code == end_code {
+                has_ended = true
+                status = .Ok(.Done)
+                break
+            }
+
+            if init_code >= next_code {
+                status = .Err(.InvalidCode)
+                break
+            }
+
+            if !table_init {
+                if implicit_reset {
+                    code_size = dec.min_code_size + 1u8
+                    code_mask = (1u16 << code_size.to_u16()) - 1u16
+                    next_code = clear_code + 2u16
+                    table_len = next_code.to_u64()
+                    table_init = true
+                    if end_code > code_mask - tiff_adj && code_size < MAX_CODESIZE {
+                        code_size += 1u8
+                        code_mask = (code_mask << 1u16) | 1u16
+                    }
+                } else {
+                    status = .Err(.InvalidCode)
+                    break
+                }
+            }
+
+            let init_idx: u64 = init_code.to_u64() & TABLE_MASK
+            let init_len: u64 = dps[init_idx].to_u64()
+            if init_len == 0u64 {
+                status = .Err(.InvalidCode)
+                break
+            }
+            let init_first: u8 = frs[init_idx]
+
+            // Bump code size after first symbol when next_code > code_mask (e.g. min_size=1).
+            if next_code > code_mask && code_size < MAX_CODESIZE {
+                code_size += 1u8
+                code_mask = (code_mask << 1u16) | 1u16
+            }
+
+            has_last = true
+            last_code = init_code
+            last_first = init_first
+
+            if out_len - out_pos >= init_len {
+                if init_len == 1u64 {
+                    out[out_pos] = init_first
+                } else {
+                    let _ = reconstruct_into(
+                        sufs,
+                        prs,
+                        frs,
+                        init_code,
+                        mut out,
+                        out_pos,
+                        init_len,
+                    )
+                }
+                out_pos += init_len
+                if out_pos == out_len {
+                    break
+                }
+            } else {
+                let _ = reconstruct_into(
+                    sufs,
+                    prs,
+                    frs,
+                    init_code,
+                    mut buf_slice,
+                    0u64,
+                    init_len,
+                )
+                buf_read = 0u64
+                buf_write = init_len
+                reconstructed_another = true
+                let avail: u64 = out_len - out_pos
+                if avail > 0u64 {
+                    let take: u64 = if init_len < avail { init_len } else { avail }
+                    copy_slice_range(mut out, out_pos, buf_slice, 0u64, take)
+                    buf_read = take
+                    out_pos += take
+                }
+                break
+            }
+        }
+
+        // Phase 2: Hot burst decoding loop while has_last is true and overflow buffer is empty.
+        while has_last {
+            if yield_on_full && out_pos == out_len {
+                outer_done = true
+                break
+            }
+
+            // Refill 64-bit bit buffer.
+            if is_msb {
+                let (nb, nbits, np) = refill_msb(inp, inp_len, inp_pos, bit_buf, bits)
+                bit_buf = nb
+                bits = nbits
+                inp_pos = np
+            } else {
+                let (nb, nbits, np) = refill_lsb(inp, inp_len, inp_pos, bit_buf, bits)
+                bit_buf = nb
+                bits = nbits
+                inp_pos = np
+            }
+
+            // Peek up to DECODE_BURST codes from bit_buf.
+            let cnt: u64 = 0u64
+            let peek_consumed: u8 = 0u8
+            let peek_buf: u64 = bit_buf
+            let mask64: u64 = code_mask.to_u64()
+            if is_msb {
+                while cnt < DECODE_BURST {
+                    let after: u8 = peek_consumed + code_size
+                    if after > bits {
+                        break
+                    }
+                    let rot: u64 = peek_buf.rotate_left(code_size.to_u64())
+                    burst[cnt] = (rot & mask64).to_u16()
+                    peek_buf = rot
+                    peek_consumed = after
+                    cnt += 1u64
+                }
+            } else {
+                while cnt < DECODE_BURST {
+                    let after: u8 = peek_consumed + code_size
+                    if after > bits {
+                        break
+                    }
+                    burst[cnt] = (peek_buf & mask64).to_u16()
+                    peek_buf = peek_buf >> code_size.to_u64()
+                    peek_consumed = after
+                    cnt += 1u64
+                }
+            }
+
+            if cnt == 0u64 {
+                if out_pos == out_start && inp_pos == 0u64 && !reconstructed_another {
+                    status = .Ok(.NoProgress)
+                }
+                outer_done = true
+                break
+            }
+
+            let left_before_switch: u64 = if code_size >= MAX_CODESIZE {
+                DECODE_BURST
+            } else {
+                let switch_at: u16 = code_mask - tiff_adj
+                if switch_at > next_code {
+                    (switch_at - next_code).to_u64()
+                } else {
+                    0u64
+                }
+            }
+
+            let burst_done: u64 = 0u64
+            let broke_burst: bool = false
+            while burst_done < cnt {
+                if burst_done >= left_before_switch {
+                    broke_burst = true
+                    break
+                }
+                let rc: u16 = burst[burst_done]
+                if rc - clear_code < 2u16 || rc >= next_code {
+                    broke_burst = true
+                    break
+                }
+                let rc_idx: u64 = rc.to_u64() & TABLE_MASK
+                let len: u64 = dps[rc_idx].to_u64()
+                let out_rem: u64 = out_len - out_pos
+                if len == 0u64 || out_rem < len {
+                    broke_burst = true
+                    break
+                }
+                if yield_on_full && out_rem == len {
+                    broke_burst = true
+                    break
+                }
+
+                if rc < clear_code {
+                    let b: u8 = rc.to_u8()
+                    out[out_pos] = b
+                    out_pos += 1u64
+                    burst_first[burst_done] = b
+                } else if !yield_on_full && out_rem >= len + 8u64 {
+                    burst_first[burst_done] = reconstruct_fast(
+                        sufs,
+                        prs,
+                        frs,
+                        rc,
+                        mut out,
+                        out_pos,
+                        len,
+                    )
+                    out_pos += len
+                } else {
+                    burst_first[burst_done] = reconstruct_into(
+                        sufs,
+                        prs,
+                        frs,
+                        rc,
+                        mut out,
+                        out_pos,
+                        len,
+                    )
+                    out_pos += len
+                }
+                burst_done += 1u64
+            }
+
+            // Derive all completed burst codes in batch (stopping cleanly at MAX_ENTRIES).
+            if burst_done > 0u64 {
+                if table_len < MAX_ENTRIES {
+                    let avail_slots: u64 = MAX_ENTRIES - table_len
+                    let derive_cnt: u64 = if burst_done < avail_slots { burst_done } else { avail_slots }
+                    let bi: u64 = 0u64
+                    while bi < derive_cnt {
+                        let fb: u8 = burst_first[bi]
+                        table_len = table_derive_one(mut sufs, mut prs, mut frs, mut dps, table_len, last_code, last_first, fb)
+                        last_code = burst[bi]
+                        last_first = fb
+                        bi += 1u64
+                    }
+                    next_code = table_len.to_u16()
+                }
+                last_code = burst[burst_done - 1u64]
+                last_first = burst_first[burst_done - 1u64]
+            }
+
+            if !broke_burst {
+                if is_msb {
+                    let (nb, nbits) = consume_msb(bit_buf, bits, code_size, cnt)
+                    bit_buf = nb
+                    bits = nbits
+                } else {
+                    let (nb, nbits) = consume_lsb(bit_buf, bits, code_size, cnt)
+                    bit_buf = nb
+                    bits = nbits
+                }
+                continue
+            }
+
+            // Handle the single boundary/special/KwKwK/overflow code at burst[burst_done].
+            let consume_cnt: u64 = burst_done + 1u64
+            if is_msb {
+                let (nb, nbits) = consume_msb(bit_buf, bits, code_size, consume_cnt)
+                bit_buf = nb
+                bits = nbits
+            } else {
+                let (nb, nbits) = consume_lsb(bit_buf, bits, code_size, consume_cnt)
+                bit_buf = nb
+                bits = nbits
+            }
+            let new_code: u16 = burst[burst_done]
+
+            if new_code == clear_code {
+                code_size = dec.min_code_size + 1u8
+                code_mask = (1u16 << code_size.to_u16()) - 1u16
+                next_code = clear_code + 2u16
+                table_len = next_code.to_u64()
+                table_init = true
+                if end_code > code_mask - tiff_adj && code_size < MAX_CODESIZE {
+                    code_size += 1u8
+                    code_mask = (code_mask << 1u16) | 1u16
+                }
+                has_last = false
+                break
+            }
+
+            if new_code == end_code {
+                has_ended = true
+                status = .Ok(.Done)
+                outer_done = true
+                break
+            }
+
+            if new_code > next_code {
+                status = .Err(.InvalidCode)
+                outer_done = true
+                break
+            }
+
+            let have_next: bool = new_code == next_code
+            let req_len: u64 = if have_next {
+                dps[last_code.to_u64() & TABLE_MASK].to_u64() + 1u64
+            } else {
+                dps[new_code.to_u64() & TABLE_MASK].to_u64()
+            }
+            if req_len == 0u64 || req_len > MAX_ENTRIES {
+                status = .Err(.InvalidCode)
+                outer_done = true
+                break
+            }
+
+            let cha: u8 = 0u8
+            let spilled: bool = req_len > out_len - out_pos
+            if !spilled {
+                if have_next {
+                    let plen: u64 = req_len - 1u64
+                    let _ = reconstruct_into(
+                        sufs,
+                        prs,
+                        frs,
+                        last_code,
+                        mut out,
+                        out_pos,
+                        plen,
+                    )
+                    out[out_pos + plen] = last_first
+                    cha = last_first
+                } else if new_code < clear_code {
+                    let b: u8 = new_code.to_u8()
+                    out[out_pos] = b
+                    cha = b
+                } else {
+                    cha = reconstruct_into(
+                        sufs,
+                        prs,
+                        frs,
+                        new_code,
+                        mut out,
+                        out_pos,
+                        req_len,
+                    )
+                }
+                out_pos += req_len
+            } else {
+                if have_next {
+                    let plen: u64 = req_len - 1u64
+                    let _ = reconstruct_into(
+                        sufs,
+                        prs,
+                        frs,
+                        last_code,
+                        mut buf_slice,
+                        0u64,
+                        plen,
+                    )
+                    buf_slice[plen] = last_first
+                    cha = last_first
+                } else {
+                    cha = reconstruct_into(
+                        sufs,
+                        prs,
+                        frs,
+                        new_code,
+                        mut buf_slice,
+                        0u64,
+                        req_len,
+                    )
+                }
+                buf_read = 0u64
+                buf_write = req_len
+                reconstructed_another = true
+            }
+
+            if table_len < MAX_ENTRIES {
+                table_len = table_derive_one(mut sufs, mut prs, mut frs, mut dps, table_len, last_code, last_first, cha)
+                if next_code >= code_mask - tiff_adj && code_size < MAX_CODESIZE {
+                    code_size += 1u8
+                    code_mask = (code_mask << 1u16) | 1u16
+                }
+                next_code = table_len.to_u16()
+            }
+
+            last_code = new_code
+            last_first = cha
+
+            if spilled {
+                let avail: u64 = out_len - out_pos
+                if avail > 0u64 {
+                    let remain: u64 = buf_write - buf_read
+                    let take: u64 = if remain < avail { remain } else { avail }
+                    copy_slice_range(mut out, out_pos, buf_slice, buf_read, take)
+                    buf_read += take
+                    out_pos += take
+                }
+                outer_done = true
+                break
+            }
+            if out_pos == out_len {
+                outer_done = true
+                break
+            }
+        }
+    }
+
+    dec.bit_buf = bit_buf
+    dec.bits = bits
+    dec.code_size = code_size
+    dec.code_mask = code_mask
+    dec.next_code = next_code
+    dec.table_len = table_len
+    dec.table_init = table_init
+    dec.has_last = has_last
+    dec.last_code = last_code
+    dec.last_first = last_first
+    dec.has_ended = has_ended
+    dec.buf_read = buf_read
+    dec.buf_write = buf_write
+
+    let written_out: u64 = out_pos - out_start
+    if inp_pos > 0u64 || written_out > 0u64 || reconstructed_another {
+        if status is .Ok(.NoProgress) {
+            status = .Ok(.Ok)
+        }
+    }
+
+    BufferResult {
+        consumed_in: inp_pos,
+        consumed_out: written_out,
+        status: status,
+    }
+}
+
+/// Decodes bytes from `inp` into `out` without any heap allocations.
+pub fn Decoder.decode_bytes(mut dec: Decoder, inp: [u8], mut out: [u8]) -> BufferResult {
+    match dec.order {
+        .Lsb => decode_bytes_core(mut dec, inp, mut out, 0u64, false),
+        .Msb => decode_bytes_core(mut dec, inp, mut out, 0u64, true),
+    }
+}
+
+/// Decodes bytes from `inp` into `out[out_offset..out.len()]` without any heap allocations.
+pub fn Decoder.decode_bytes_at(
+    mut dec: Decoder,
+    inp: [u8],
+    mut out: [u8],
+    out_offset: u64,
+) -> BufferResult requires out_offset <= out.len() {
+    match dec.order {
+        .Lsb => decode_bytes_core(mut dec, inp, mut out, out_offset, false),
+        .Msb => decode_bytes_core(mut dec, inp, mut out, out_offset, true),
+    }
+}
+
+/// Decodes an entire LZW stream (requiring an `END` marker) into a pre-existing
+/// `Vec<u8>`, enforcing `max_output` (`0` = unlimited) and returning bytes appended.
+pub fn Decoder.decode_into(
+    mut dec: Decoder,
+    data: [u8],
+    mut out: Vec<u8>,
+    max_output: u64,
+) -> u64 fails { LzwError } {
+    let pos: u64 = 0u64
+    let data_len: u64 = data.len()
+    let written: u64 = 0u64
+    while true {
+        let base_len: u64 = out.len()
+        let chunk: u64 = if max_output > 0u64 {
+            let rem_cap: u64 = max_output - written
+            if rem_cap == 0u64 {
+                1u64
+            } else if rem_cap < DECODE_VEC_CHUNK {
+                rem_cap
+            } else {
+                DECODE_VEC_CHUNK
+            }
+        } else {
+            DECODE_VEC_CHUNK
+        }
+
+        out.resize_u8(base_len + chunk, 0u8)
+        let dst: [u8] = out.slice_mut(base_len, base_len + chunk)
+        let res: BufferResult = dec.decode_bytes(data[pos..data_len], mut dst)
+        pos += res.consumed_in
+        out.truncate(base_len + res.consumed_out)
+
+        if max_output > 0u64 && res.consumed_out > max_output - written {
+            out.truncate(base_len)
+            fail .OutputLimitExceeded
+        }
+        written += res.consumed_out
+
+        match res.status {
+            .Err(e) => fail e,
+            .Ok(.Done) => return written,
+            .Ok(.NoProgress) => fail .InvalidCode,
+            .Ok(.Ok) => {},
+        }
+    }
+    written
+}
+
+/// Decodes an entire LZW stream into a newly allocated `Vec<u8>`, enforcing
+/// `dec.max_output` when non-zero.
+pub fn Decoder.decode(mut dec: Decoder, data: [u8]) -> Vec<u8> fails { LzwError } {
+    let init_cap: u64 = if data.len() < 256u64 { 256u64 } else { data.len() * 2u64 }
+    let capped: u64 = if dec.max_output > 0u64 && init_cap > dec.max_output {
+        dec.max_output
+    } else {
+        init_cap
+    }
+    let out: Vec<u8> = Vec.with_capacity_u8(capped)
+    let _ = dec.decode_into(data, mut out, dec.max_output)?
+    out
+}
+
+/// Decodes an entire LZW stream into a `Vec<u8>` with an explicit anti-bomb byte limit.
+pub fn Decoder.decode_with_limit(mut dec: Decoder, data: [u8], max_output: u64) -> Vec<u8> fails { LzwError } {
+    let init_cap: u64 = if data.len() < 256u64 { 256u64 } else { data.len() * 2u64 }
+    let capped: u64 = if max_output > 0u64 && init_cap > max_output {
+        max_output
+    } else {
+        init_cap
+    }
+    let out: Vec<u8> = Vec.with_capacity_u8(capped)
+    let _ = dec.decode_into(data, mut out, max_output)?
+    out
+}
+
+/// Decodes an entire LZW stream directly into a caller-provided slice without
+/// heap allocations, returning bytes written or failing with `BufferOverflow` /
+/// `InvalidCode`.
+pub fn Decoder.decode_to_slice(mut dec: Decoder, data: [u8], mut out: [u8]) -> u64 fails { LzwError } {
+    let pos: u64 = 0u64
+    let data_len: u64 = data.len()
+    let out_pos: u64 = 0u64
+    let out_len: u64 = out.len()
+    while true {
+        if out_pos == out_len {
+            let probe: [u8; 1] = [0u8; 1]
+            let res: BufferResult = dec.decode_bytes(data[pos..data_len], mut probe)
+            pos += res.consumed_in
+            if res.consumed_out > 0u64 {
+                fail .BufferOverflow
+            }
+            match res.status {
+                .Err(e) => fail e,
+                .Ok(.Done) => return out_pos,
+                .Ok(.NoProgress) => fail .InvalidCode,
+                .Ok(.Ok) => {},
+            }
+        } else {
+            let res: BufferResult = dec.decode_bytes_at(data[pos..data_len], mut out, out_pos)
+            pos += res.consumed_in
+            out_pos += res.consumed_out
+            match res.status {
+                .Err(e) => fail e,
+                .Ok(.Done) => return out_pos,
+                .Ok(.NoProgress) => fail .InvalidCode,
+                .Ok(.Ok) => {},
+            }
+        }
+    }
+    out_pos
+}
+
+/// One-shot standard (GIF-compatible) LZW decode convenience function.
+pub fn decode(order: BitOrder, min_code_size: u8, data: [u8]) -> Vec<u8> fails { LzwError } {
+    let dec: Decoder = Decoder.try_new(order, min_code_size)?
+    dec.decode(data)?
+}
+
+/// One-shot TIFF early-change LZW decode convenience function.
+pub fn decode_tiff(order: BitOrder, min_code_size: u8, data: [u8]) -> Vec<u8> fails { LzwError } {
+    let dec: Decoder = Decoder.try_with_tiff_size_switch(order, min_code_size)?
+    dec.decode(data)?
+}
+
+/// One-shot standard LZW decode convenience function with anti-bomb byte limit.
+pub fn decode_with_limit(
+    order: BitOrder,
+    min_code_size: u8,
+    data: [u8],
+    max_output: u64,
+) -> Vec<u8> fails { LzwError } {
+    let dec: Decoder = Decoder.try_new(order, min_code_size)?
+    dec.decode_with_limit(data, max_output)?
+}

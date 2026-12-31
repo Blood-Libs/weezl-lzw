@@ -1,0 +1,658 @@
+/// Variable-width LZW encoder with a flat 8192-entry single-`u64`
+/// generation-stamped open-addressed hash table, O(1) dictionary clear/reset,
+/// 64-bit LSB/MSB bit accumulator with 32-bit fast flush, and zero-allocation
+/// streaming `encode_bytes`.
+namespace weezl_lzw
+
+/// Open-addressed hash table size (`8192` slots; max load factor <= 50%).
+priv const ENC_HASH_SIZE: u64 = 8192u64
+
+/// Mask for linear probing (`ENC_HASH_SIZE - 1`).
+priv const ENC_HASH_MASK: u64 = 8191u64
+
+/// 64-bit Fibonacci hashing multiplier (`2^64 / phi`).
+priv const ENC_HASH_MULT: u64 = 0x9E37_79B9_7F4A_7C15u64
+
+/// Mask selecting `(generation: u32, key: u20)` in the upper 52 bits of a hash slot.
+priv const ENC_TAG_MASK: u64 = 0xFFFF_FFFF_FFFF_F000u64
+
+/// Default chunk size when growing a `Vec<u8>` in `encode` / `encode_into`.
+priv const ENCODE_VEC_CHUNK: u64 = 8192u64
+
+/// Sans-IO variable-width LZW encoder supporting GIF (LSB-first) and TIFF
+/// (MSB-first, standard or early-change) bit streams.
+///
+/// The `8192`-slot (`64 KiB`) single-`u64` generation-stamped hash table is
+/// allocated once on construction and reused across `CLEAR` codes,
+/// `encode_bytes`, and `reset` with zero heap allocations.
+pub struct Encoder {
+    /// Bit order (`Lsb` or `Msb`).
+    pub order: BitOrder,
+    /// Minimum symbol bit width (`0..=12`).
+    pub min_code_size: u8,
+    /// TIFF early-change code-width switch flag.
+    pub tiff_size_switch: bool,
+    priv bit_buf: u64,
+    priv bits: u8,
+    priv code_size: u8,
+    priv max_code: u16,
+    priv table: Vec<u64>,
+    priv generation: u32,
+    priv dict_len: u64,
+    priv clear_code: u16,
+    priv end_code: u16,
+    priv current_code: u16,
+    priv has_ended: bool,
+    priv finished: bool,
+}
+
+/// Creates a standard (GIF-compatible) LZW encoder for `min_code_size` in `0..=12`.
+pub fn Encoder.new(order: BitOrder, min_code_size: u8) -> Encoder
+    requires min_code_size <= MAX_CODESIZE {
+    Encoder.from_config(EncodeConfig.new(order, min_code_size))
+}
+
+/// Fallible constructor for a standard LZW encoder.
+pub fn Encoder.try_new(order: BitOrder, min_code_size: u8) -> Encoder fails { LzwError } {
+    let cfg: EncodeConfig = EncodeConfig.try_new(order, min_code_size)?
+    Encoder.from_config(cfg)
+}
+
+/// Creates a TIFF early-change LZW encoder for `min_code_size` in `0..=12`.
+pub fn Encoder.with_tiff_size_switch(order: BitOrder, min_code_size: u8) -> Encoder
+    requires min_code_size <= MAX_CODESIZE {
+    Encoder.from_config(EncodeConfig.with_tiff_size_switch(order, min_code_size))
+}
+
+/// Fallible constructor for a TIFF early-change LZW encoder.
+pub fn Encoder.try_with_tiff_size_switch(order: BitOrder, min_code_size: u8) -> Encoder fails { LzwError } {
+    let cfg: EncodeConfig = EncodeConfig.try_with_tiff_size_switch(order, min_code_size)?
+    Encoder.from_config(cfg)
+}
+
+/// Constructs an `Encoder` from an `EncodeConfig`.
+pub fn Encoder.from_config(cfg: EncodeConfig) -> Encoder {
+    let clear_code: u16 = 1u16 << cfg.min_code_size.to_u16()
+    let end_code: u16 = clear_code + 1u16
+    let init_code_size: u8 = cfg.min_code_size + 1u8
+    let init_max_code: u16 = (1u16 << init_code_size.to_u16()) - 1u16
+
+    let enc: Encoder = Encoder {
+        order: cfg.order,
+        min_code_size: cfg.min_code_size,
+        tiff_size_switch: cfg.tiff_size_switch,
+        bit_buf: 0u64,
+        bits: 0u8,
+        code_size: init_code_size,
+        max_code: init_max_code,
+        table: Vec.filled<u64>(ENC_HASH_SIZE, 0u64),
+        generation: 1u32,
+        dict_len: clear_code.to_u64() + 2u64,
+        clear_code: clear_code,
+        end_code: end_code,
+        current_code: clear_code,
+        has_ended: false,
+        finished: false,
+    }
+    bump_initial_encode_size(mut enc)
+    emit_initial_clear(mut enc)
+    enc
+}
+
+/// Marks the encoder as finishing so the next `encode_bytes` call that consumes
+/// all input emits the pending code, the `END` marker, and trailing bit padding.
+pub fn Encoder.finish(mut enc: Encoder) {
+    enc.has_ended = true
+}
+
+/// Clears the finishing flag.
+pub fn Encoder.restart(mut enc: Encoder) {
+    enc.has_ended = false
+}
+
+/// Returns `true` if the `END` marker has been queued into the bit buffer.
+pub fn Encoder.has_ended(enc: Encoder) -> bool {
+    enc.has_ended
+}
+
+/// Resets all encoder state in O(1) time without releasing or reallocating the
+/// hash table.
+pub fn Encoder.reset(mut enc: Encoder) {
+    enc.bit_buf = 0u64
+    enc.bits = 0u8
+    enc.code_size = enc.min_code_size + 1u8
+    enc.max_code = (1u16 << enc.code_size.to_u16()) - 1u16
+    enc.current_code = enc.clear_code
+    enc.has_ended = false
+    enc.finished = false
+    clear_encoder_dict(mut enc)
+    bump_initial_encode_size(mut enc)
+    emit_initial_clear(mut enc)
+}
+
+@inline(always)
+priv fn bump_initial_encode_size(mut enc: Encoder) {
+    let tiff_adj: u16 = if enc.tiff_size_switch { 1u16 } else { 0u16 }
+    if enc.clear_code >= enc.max_code - tiff_adj && enc.code_size < MAX_CODESIZE {
+        enc.code_size += 1u8
+        enc.max_code = (enc.max_code << 1u16) | 1u16
+    }
+}
+
+@inline(always)
+@overflow(wrap)
+priv fn emit_initial_clear(mut enc: Encoder) {
+    match enc.order {
+        .Lsb => {
+            enc.bit_buf = enc.clear_code.to_u64()
+            enc.bits = enc.code_size
+        },
+        .Msb => {
+            let shift: u64 = (64u8 - enc.code_size).to_u64()
+            enc.bit_buf = enc.clear_code.to_u64() << shift
+            enc.bits = enc.code_size
+        },
+    }
+}
+
+@inline
+priv fn clear_encoder_dict(mut enc: Encoder) {
+    enc.dict_len = enc.clear_code.to_u64() + 2u64
+    if enc.generation == 0xFFFF_FFFFu32 {
+        let i: u64 = 0u64
+        while i < ENC_HASH_SIZE {
+            enc.table[i] = 0u64
+            i += 1u64
+        }
+        enc.generation = 1u32
+    } else {
+        enc.generation += 1u32
+    }
+}
+
+/// Flushes full bytes from an LSB-first bit buffer into `out[out_pos..out_len]`,
+/// returning `(bit_buf, bits, out_pos)`.
+@inline(always)
+@overflow(wrap)
+priv fn flush_lsb(
+    mut out: [u8],
+    out_len: u64,
+    out_pos0: u64,
+    bit_buf0: u64,
+    bits0: u8,
+) -> (u64, u8, u64) {
+    let bit_buf: u64 = bit_buf0
+    let bits: u8 = bits0
+    let out_pos: u64 = out_pos0
+    while bits >= 32u8 && out_len - out_pos >= 4u64 {
+        std.bytes.store_u32_le_slice(mut out, out_pos, bit_buf.to_u32())
+        bit_buf = bit_buf >> 32u64
+        bits -= 32u8
+        out_pos += 4u64
+    }
+    while bits >= 8u8 && out_pos < out_len {
+        out[out_pos] = bit_buf.to_u8()
+        bit_buf = bit_buf >> 8u64
+        bits -= 8u8
+        out_pos += 1u64
+    }
+    (bit_buf, bits, out_pos)
+}
+
+/// Flushes full bytes from an MSB-first bit buffer into `out[out_pos..out_len]`,
+/// returning `(bit_buf, bits, out_pos)`.
+@inline(always)
+@overflow(wrap)
+priv fn flush_msb(
+    mut out: [u8],
+    out_len: u64,
+    out_pos0: u64,
+    bit_buf0: u64,
+    bits0: u8,
+) -> (u64, u8, u64) {
+    let bit_buf: u64 = bit_buf0
+    let bits: u8 = bits0
+    let out_pos: u64 = out_pos0
+    while bits >= 32u8 && out_len - out_pos >= 4u64 {
+        std.bytes.store_u32_be_slice(mut out, out_pos, (bit_buf >> 32u64).to_u32())
+        bit_buf = bit_buf << 32u64
+        bits -= 32u8
+        out_pos += 4u64
+    }
+    while bits >= 8u8 && out_pos < out_len {
+        out[out_pos] = (bit_buf >> 56u64).to_u8()
+        bit_buf = bit_buf << 8u64
+        bits -= 8u8
+        out_pos += 1u64
+    }
+    (bit_buf, bits, out_pos)
+}
+
+/// Specialized streaming encode loop parameterized by bit order (LSB vs MSB),
+/// writing into `out[out_start..out.len()]` with zero heap allocations.
+@inline(always)
+@overflow(wrap)
+priv fn encode_bytes_core(
+    mut enc: Encoder,
+    inp: [u8],
+    mut out: [u8],
+    out_start: u64,
+    is_msb: bool,
+) -> BufferResult {
+    let inp_len: u64 = inp.len()
+    let out_len: u64 = out.len()
+    let inp_pos: u64 = 0u64
+    let out_pos: u64 = out_start
+    let status: Result<LzwStatus, LzwError> = .Ok(.Ok)
+
+    let bit_buf: u64 = enc.bit_buf
+    let bits: u8 = enc.bits
+    let code_size: u8 = enc.code_size
+    let max_code: u16 = enc.max_code
+    let clear_code: u16 = enc.clear_code
+    let end_code: u16 = enc.end_code
+    let current_code: u16 = enc.current_code
+    let dict_len: u64 = enc.dict_len
+    let min_size: u8 = enc.min_code_size
+    let tiff_adj: u16 = if enc.tiff_size_switch { 1u16 } else { 0u16 }
+    let tiff_adj64: u64 = tiff_adj.to_u64()
+    let has_ended: bool = enc.has_ended
+    let finished: bool = enc.finished
+    let gen: u32 = enc.generation
+    let gen_shifted: u64 = gen.to_u64() << 32u64
+    let max_sym: u16 = if min_size < 8u8 { 1u16 << min_size.to_u16() } else { 256u16 }
+
+    if finished {
+        if is_msb {
+            let (nb, nbits, np) = flush_msb(mut out, out_len, out_pos, bit_buf, bits)
+            bit_buf = nb
+            bits = nbits
+            out_pos = np
+        } else {
+            let (nb, nbits, np) = flush_lsb(mut out, out_len, out_pos, bit_buf, bits)
+            bit_buf = nb
+            bits = nbits
+            out_pos = np
+        }
+        enc.bit_buf = bit_buf
+        enc.bits = bits
+        let written: u64 = out_pos - out_start
+        let st: Result<LzwStatus, LzwError> = if bits == 0u8 {
+            .Ok(.Done)
+        } else if written == 0u64 {
+            .Ok(.NoProgress)
+        } else {
+            .Ok(.Ok)
+        }
+        return BufferResult {
+            consumed_in: 0u64,
+            consumed_out: written,
+            status: st,
+        }
+    }
+
+    let tbl: [u64] = enc.table.slice_mut(0u64, ENC_HASH_SIZE)
+    let gen64: u64 = gen.to_u64()
+    let fast_8bit: bool = min_size >= 8u8 && min_size < MAX_CODESIZE
+
+    // Handle the very first byte of the stream once (current_code == clear_code)
+    // so the inner hot loop never checks for clear_code again.
+    if current_code == clear_code && inp_pos < inp_len {
+        let b0: u8 = inp[inp_pos]
+        if b0.to_u16() >= max_sym {
+            return BufferResult {
+                consumed_in: 0u64,
+                consumed_out: 0u64,
+                status: .Err(.InvalidCode),
+            }
+        }
+        current_code = b0.to_u16()
+        inp_pos += 1u64
+    }
+
+    while true {
+        // Keep >= 32 bits free so we can emit up to 2 codes (code + CLEAR or code + END + pad).
+        if bits >= 32u8 {
+            if is_msb {
+                let (nb, nbits, np) = flush_msb(mut out, out_len, out_pos, bit_buf, bits)
+                bit_buf = nb
+                bits = nbits
+                out_pos = np
+            } else {
+                let (nb, nbits, np) = flush_lsb(mut out, out_len, out_pos, bit_buf, bits)
+                bit_buf = nb
+                bits = nbits
+                out_pos = np
+            }
+            if bits >= 32u8 {
+                break
+            }
+        }
+
+        if inp_pos == inp_len {
+            if has_ended {
+                if current_code != clear_code {
+                    if is_msb {
+                        let shift: u64 = (64u8 - bits - code_size).to_u64()
+                        bit_buf = bit_buf | (current_code.to_u64() << shift)
+                    } else {
+                        bit_buf = bit_buf | (current_code.to_u64() << bits.to_u64())
+                    }
+                    bits += code_size
+
+                    if dict_len + tiff_adj64 > max_code.to_u64() && code_size < MAX_CODESIZE {
+                        code_size += 1u8
+                        max_code = (max_code << 1u16) | 1u16
+                    }
+                }
+
+                if is_msb {
+                    let shift: u64 = (64u8 - bits - code_size).to_u64()
+                    bit_buf = bit_buf | (end_code.to_u64() << shift)
+                } else {
+                    bit_buf = bit_buf | (end_code.to_u64() << bits.to_u64())
+                }
+                bits += code_size
+
+                let rem: u8 = bits & 7u8
+                if rem != 0u8 {
+                    bits += 8u8 - rem
+                }
+                current_code = end_code
+                finished = true
+            }
+            break
+        }
+
+        // Fast inner byte-matching loop until a dictionary miss or input exhaustion.
+        let missed: bool = false
+        let emit_val: u16 = 0u16
+        let miss_idx: u64 = 0u64
+        let miss_tag: u64 = 0u64
+        if fast_8bit {
+            while inp_pos < inp_len {
+                let b: u8 = inp[inp_pos]
+                inp_pos += 1u64
+                let key: u64 = (current_code.to_u64() << 8u64) | b.to_u64()
+                let tag: u64 = gen_shifted | (key << 12u64)
+                let idx: u64 = (key * ENC_HASH_MULT) >> 51u64
+                let entry: u64 = tbl[idx]
+                if (entry & ENC_TAG_MASK) == tag {
+                    current_code = (entry & 0x0FFFu64).to_u16()
+                    continue
+                }
+                if (entry >> 32u64) != gen64 {
+                    emit_val = current_code
+                    current_code = b.to_u16()
+                    miss_idx = idx
+                    miss_tag = tag
+                    missed = true
+                    break
+                }
+                let found: bool = false
+                while true {
+                    idx = (idx + 1u64) & ENC_HASH_MASK
+                    let e2: u64 = tbl[idx]
+                    if (e2 & ENC_TAG_MASK) == tag {
+                        current_code = (e2 & 0x0FFFu64).to_u16()
+                        found = true
+                        break
+                    }
+                    if (e2 >> 32u64) != gen64 {
+                        miss_idx = idx
+                        miss_tag = tag
+                        break
+                    }
+                }
+                if !found {
+                    emit_val = current_code
+                    current_code = b.to_u16()
+                    missed = true
+                    break
+                }
+            }
+        } else {
+            while inp_pos < inp_len {
+                let b: u8 = inp[inp_pos]
+                if b.to_u16() >= max_sym {
+                    status = .Err(.InvalidCode)
+                    break
+                }
+                inp_pos += 1u64
+
+                if min_size == MAX_CODESIZE {
+                    emit_val = current_code
+                    current_code = b.to_u16()
+                    missed = true
+                    break
+                }
+
+                let key: u64 = (current_code.to_u64() << 8u64) | b.to_u64()
+                let tag: u64 = gen_shifted | (key << 12u64)
+                let idx: u64 = (key * ENC_HASH_MULT) >> 51u64
+                let found: bool = false
+                while true {
+                    let entry: u64 = tbl[idx]
+                    if (entry & ENC_TAG_MASK) == tag {
+                        current_code = (entry & 0x0FFFu64).to_u16()
+                        found = true
+                        break
+                    }
+                    if (entry >> 32u64) != gen64 {
+                        miss_idx = idx
+                        miss_tag = tag
+                        break
+                    }
+                    idx = (idx + 1u64) & ENC_HASH_MASK
+                }
+
+                if !found {
+                    emit_val = current_code
+                    current_code = b.to_u16()
+                    missed = true
+                    break
+                }
+            }
+        }
+
+        if !missed {
+            // Either invalid byte or end of input slice.
+            if status.is_err() {
+                break
+            }
+            continue
+        }
+
+        // Emit matched prefix code.
+        if is_msb {
+            let shift: u64 = (64u8 - bits - code_size).to_u64()
+            bit_buf = bit_buf | (emit_val.to_u64() << shift)
+        } else {
+            bit_buf = bit_buf | (emit_val.to_u64() << bits.to_u64())
+        }
+        bits += code_size
+
+        if min_size == MAX_CODESIZE {
+            // Dictionary is already full at min_size=12; emit CLEAR immediately.
+            if is_msb {
+                let shift: u64 = (64u8 - bits - code_size).to_u64()
+                bit_buf = bit_buf | (clear_code.to_u64() << shift)
+            } else {
+                bit_buf = bit_buf | (clear_code.to_u64() << bits.to_u64())
+            }
+            bits += code_size
+            continue
+        }
+
+        if dict_len < MAX_ENTRIES {
+            tbl[miss_idx] = miss_tag | dict_len
+        }
+        dict_len += 1u64
+
+        if dict_len + tiff_adj64 > max_code.to_u64() + 1u64 && code_size < MAX_CODESIZE {
+            code_size += 1u8
+            max_code = (max_code << 1u16) | 1u16
+        }
+
+        if dict_len > MAX_ENTRIES {
+            if is_msb {
+                let shift: u64 = (64u8 - bits - code_size).to_u64()
+                bit_buf = bit_buf | (clear_code.to_u64() << shift)
+            } else {
+                bit_buf = bit_buf | (clear_code.to_u64() << bits.to_u64())
+            }
+            bits += code_size
+
+            dict_len = clear_code.to_u64() + 2u64
+            if gen == 0xFFFF_FFFFu32 {
+                let zi: u64 = 0u64
+                while zi < ENC_HASH_SIZE {
+                    tbl[zi] = 0u64
+                    zi += 1u64
+                }
+                gen = 1u32
+            } else {
+                gen += 1u32
+            }
+            gen64 = gen.to_u64()
+            gen_shifted = gen64 << 32u64
+
+            code_size = min_size + 1u8
+            max_code = (1u16 << code_size.to_u16()) - 1u16
+            if clear_code >= max_code - tiff_adj && code_size < MAX_CODESIZE {
+                code_size += 1u8
+                max_code = (max_code << 1u16) | 1u16
+            }
+        }
+    }
+
+    let written_out: u64 = out_pos - out_start
+    if finished {
+        if is_msb {
+            let (nb, nbits, np) = flush_msb(mut out, out_len, out_pos, bit_buf, bits)
+            bit_buf = nb
+            bits = nbits
+            out_pos = np
+        } else {
+            let (nb, nbits, np) = flush_lsb(mut out, out_len, out_pos, bit_buf, bits)
+            bit_buf = nb
+            bits = nbits
+            out_pos = np
+        }
+        written_out = out_pos - out_start
+        if bits == 0u8 {
+            status = .Ok(.Done)
+        }
+    } else if !status.is_err() && inp_pos == 0u64 && written_out == 0u64 && out_pos >= out_len && (inp_len > 0u64 || has_ended) {
+        status = .Ok(.NoProgress)
+    }
+
+    enc.bit_buf = bit_buf
+    enc.bits = bits
+    enc.code_size = code_size
+    enc.max_code = max_code
+    enc.current_code = current_code
+    enc.dict_len = dict_len
+    enc.generation = gen
+    enc.finished = finished
+
+    BufferResult {
+        consumed_in: inp_pos,
+        consumed_out: written_out,
+        status: status,
+    }
+}
+
+/// Encodes bytes from `inp` into `out` without any heap allocations.
+pub fn Encoder.encode_bytes(mut enc: Encoder, inp: [u8], mut out: [u8]) -> BufferResult {
+    match enc.order {
+        .Lsb => encode_bytes_core(mut enc, inp, mut out, 0u64, false),
+        .Msb => encode_bytes_core(mut enc, inp, mut out, 0u64, true),
+    }
+}
+
+/// Encodes bytes from `inp` into `out[out_offset..out.len()]` without any heap allocations.
+pub fn Encoder.encode_bytes_at(
+    mut enc: Encoder,
+    inp: [u8],
+    mut out: [u8],
+    out_offset: u64,
+) -> BufferResult requires out_offset <= out.len() {
+    match enc.order {
+        .Lsb => encode_bytes_core(mut enc, inp, mut out, out_offset, false),
+        .Msb => encode_bytes_core(mut enc, inp, mut out, out_offset, true),
+    }
+}
+
+/// Encodes an entire input slice (with `END` marker) directly into a caller-provided
+/// slice without heap allocations, returning bytes written or failing with
+/// `BufferOverflow` / `InvalidCode`.
+pub fn Encoder.encode_to_slice(mut enc: Encoder, data: [u8], mut out: [u8]) -> u64 fails { LzwError } {
+    enc.finish()
+    let pos: u64 = 0u64
+    let data_len: u64 = data.len()
+    let out_pos: u64 = 0u64
+    while true {
+        let res: BufferResult = enc.encode_bytes_at(data[pos..data_len], mut out, out_pos)
+        pos += res.consumed_in
+        out_pos += res.consumed_out
+        match res.status {
+            .Err(e) => fail e,
+            .Ok(.Done) => return out_pos,
+            .Ok(.NoProgress) => fail .BufferOverflow,
+            .Ok(.Ok) => {
+                if res.consumed_in == 0u64 && res.consumed_out == 0u64 {
+                    fail .BufferOverflow
+                }
+            },
+        }
+    }
+    out_pos
+}
+
+/// Encodes an entire input slice and emits the `END` marker, appending compressed
+/// bytes into `out` and returning the number of bytes appended.
+pub fn Encoder.encode_into(mut enc: Encoder, data: [u8], mut out: Vec<u8>) -> u64 fails { LzwError } {
+    enc.finish()
+    let pos: u64 = 0u64
+    let data_len: u64 = data.len()
+    let written: u64 = 0u64
+    while true {
+        let base_len: u64 = out.len()
+        out.resize_u8(base_len + ENCODE_VEC_CHUNK, 0u8)
+        let dst: [u8] = out.slice_mut(base_len, base_len + ENCODE_VEC_CHUNK)
+        let res: BufferResult = enc.encode_bytes(data[pos..data_len], mut dst)
+        pos += res.consumed_in
+        out.truncate(base_len + res.consumed_out)
+        written += res.consumed_out
+
+        match res.status {
+            .Err(e) => fail e,
+            .Ok(.Done) => return written,
+            .Ok(.NoProgress) => fail .BufferOverflow,
+            .Ok(.Ok) => {},
+        }
+    }
+    written
+}
+
+/// Encodes an entire input slice (including initial `CLEAR` and trailing `END`
+/// markers) into a newly allocated `Vec<u8>`.
+pub fn Encoder.encode(mut enc: Encoder, data: [u8]) -> Vec<u8> fails { LzwError } {
+    let init_cap: u64 = if data.len() < 128u64 { 128u64 } else { data.len() + 64u64 }
+    let out: Vec<u8> = Vec.with_capacity_u8(init_cap)
+    let _ = enc.encode_into(data, mut out)?
+    out
+}
+
+/// One-shot standard (GIF-compatible) LZW encode convenience function.
+pub fn encode(order: BitOrder, min_code_size: u8, data: [u8]) -> Vec<u8> fails { LzwError } {
+    let enc: Encoder = Encoder.try_new(order, min_code_size)?
+    enc.encode(data)?
+}
+
+/// One-shot TIFF early-change LZW encode convenience function.
+pub fn encode_tiff(order: BitOrder, min_code_size: u8, data: [u8]) -> Vec<u8> fails { LzwError } {
+    let enc: Encoder = Encoder.try_with_tiff_size_switch(order, min_code_size)?
+    enc.encode(data)?
+}

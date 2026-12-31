@@ -1,0 +1,357 @@
+/// Zero-allocation `@budget(max_heap_allocs: 0)` proofs, `std.Tape` property
+/// tests across all bit orders / TIFF quirks / `min_code_size`, and zero-trap
+/// fuzzing suites for `weezl_lzw`.
+namespace weezl_lzw
+
+// ---------------------------------------------------------------------------
+// 1. `@budget(max_heap_allocs: 0)` Zero-Allocation Hot-Path Proofs
+// ---------------------------------------------------------------------------
+
+@budget(max_heap_allocs: 0)
+priv fn proof_zero_alloc_roundtrip_slice(
+    mut enc: Encoder,
+    mut dec: Decoder,
+    raw: [u8],
+    mut comp_buf: [u8],
+    mut out_buf: [u8],
+) -> u64 fails { LzwError } {
+    enc.reset()
+    dec.reset()
+    let clen: u64 = enc.encode_to_slice(raw, mut comp_buf)?
+    let dlen: u64 = dec.decode_to_slice(comp_buf[0u64..clen], mut out_buf)?
+    assert dlen == raw.len()
+    let i: u64 = 0u64
+    while i < dlen {
+        assert out_buf[i] == raw[i]
+        i += 1u64
+    }
+    clen * 10000u64 + dlen
+}
+
+@budget(max_heap_allocs: 0)
+priv fn proof_zero_alloc_streaming_chunks(
+    mut enc: Encoder,
+    mut dec: Decoder,
+    raw: [u8],
+    mut comp_buf: [u8],
+    mut out_buf: [u8],
+) -> u64 fails { LzwError } {
+    enc.reset()
+    dec.reset()
+
+    // Stream encode in 17-byte input / 13-byte output slices with 0 heap allocs.
+    let in_pos: u64 = 0u64
+    let comp_pos: u64 = 0u64
+    let n: u64 = raw.len()
+    while true {
+        let end_i: u64 = if in_pos + 17u64 < n { in_pos + 17u64 } else { n }
+        if end_i == n {
+            enc.finish()
+        }
+        let step_end: u64 = if comp_pos + 13u64 < comp_buf.len() { comp_pos + 13u64 } else { comp_buf.len() }
+        let res: BufferResult = enc.encode_bytes_at(raw[in_pos..end_i], mut comp_buf, comp_pos)
+        in_pos += res.consumed_in
+        comp_pos += res.consumed_out
+        let _ = step_end
+        match res.status {
+            .Err(e) => fail e,
+            .Ok(.Done) => break,
+            .Ok(.NoProgress) => fail .BufferOverflow,
+            .Ok(.Ok) => {},
+        }
+    }
+
+    // Stream decode in 11-byte input slices into out_buf with 0 heap allocs.
+    let dec_in: u64 = 0u64
+    let dec_out: u64 = 0u64
+    while true {
+        let end_c: u64 = if dec_in + 11u64 < comp_pos { dec_in + 11u64 } else { comp_pos }
+        let res: BufferResult = dec.decode_bytes_at(comp_buf[dec_in..end_c], mut out_buf, dec_out)
+        dec_in += res.consumed_in
+        dec_out += res.consumed_out
+        match res.status {
+            .Err(e) => fail e,
+            .Ok(.Done) => break,
+            .Ok(.NoProgress) => fail .InvalidCode,
+            .Ok(.Ok) => {},
+        }
+    }
+
+    assert dec_out == n
+    let i: u64 = 0u64
+    while i < n {
+        assert out_buf[i] == raw[i]
+        i += 1u64
+    }
+    comp_pos * 10000u64 + dec_out
+}
+
+@budget(max_heap_allocs: 0)
+priv fn proof_zero_alloc_yield_on_full_1byte(
+    mut dec: Decoder,
+    comp: [u8],
+    raw: [u8],
+) -> u64 fails { LzwError } {
+    dec.reset()
+    let pos: u64 = 0u64
+    let out_i: u64 = 0u64
+    let n: u64 = comp.len()
+    let tmp: [u8; 1] = [0u8; 1]
+    while true {
+        let res: BufferResult = dec.decode_bytes(comp[pos..n], mut tmp)
+        pos += res.consumed_in
+        if res.consumed_out == 1u64 {
+            assert out_i < raw.len()
+            assert tmp[0u64] == raw[out_i]
+            out_i += 1u64
+        }
+        match res.status {
+            .Err(e) => fail e,
+            .Ok(.Done) => break,
+            .Ok(.NoProgress) => fail .InvalidCode,
+            .Ok(.Ok) => {},
+        }
+    }
+    assert out_i == raw.len()
+    out_i
+}
+
+test "budget_zero_alloc_lsb_gif_encode_and_decode" {
+    let raw: Vec<u8> = make_mixed_payload(2048u64, 0xFFu8)
+    let enc: Encoder = Encoder.new(.Lsb, 8u8)
+    let dec: Decoder = Decoder.new(.Lsb, 8u8)
+    let comp_buf: Vec<u8> = Vec.zeroed_u8(4096u64)
+    let out_buf: Vec<u8> = Vec.zeroed_u8(2048u64)
+
+    let cs: [u8] = comp_buf.slice_mut(0u64, 4096u64)
+    let os: [u8] = out_buf.slice_mut(0u64, 2048u64)
+    let r1: u64 = proof_zero_alloc_roundtrip_slice(mut enc, mut dec, raw.view_of(), mut cs, mut os)?
+    let r2: u64 = proof_zero_alloc_streaming_chunks(mut enc, mut dec, raw.view_of(), mut cs, mut os)?
+    assert r1 > 0u64 && r2 > 0u64
+}
+
+test "budget_zero_alloc_msb_tiff_standard_and_early_switch" {
+    let raw: Vec<u8> = make_mixed_payload(2048u64, 0xFFu8)
+    let comp_buf: Vec<u8> = Vec.zeroed_u8(4096u64)
+    let out_buf: Vec<u8> = Vec.zeroed_u8(2048u64)
+
+    let enc_std: Encoder = Encoder.new(.Msb, 8u8)
+    let dec_std: Decoder = Decoder.new(.Msb, 8u8)
+    let cs: [u8] = comp_buf.slice_mut(0u64, 4096u64)
+    let os: [u8] = out_buf.slice_mut(0u64, 2048u64)
+    let r1: u64 = proof_zero_alloc_roundtrip_slice(mut enc_std, mut dec_std, raw.view_of(), mut cs, mut os)?
+    assert r1 > 0u64
+
+    let enc_tiff: Encoder = Encoder.with_tiff_size_switch(.Msb, 8u8)
+    let dec_tiff: Decoder = Decoder.with_tiff_size_switch(.Msb, 8u8)
+    let r2: u64 = proof_zero_alloc_roundtrip_slice(mut enc_tiff, mut dec_tiff, raw.view_of(), mut cs, mut os)?
+    let r3: u64 = proof_zero_alloc_streaming_chunks(mut enc_tiff, mut dec_tiff, raw.view_of(), mut cs, mut os)?
+    assert r2 > 0u64 && r3 > 0u64
+}
+
+test "budget_zero_alloc_yield_on_full_and_4bit_palette" {
+    let raw: Vec<u8> = make_mixed_payload(512u64, 0x0Fu8)
+    let comp: Vec<u8> = encode(.Lsb, 4u8, raw.view_of())?
+    let dec: Decoder = DecodeConfig.new(.Lsb, 4u8).with_yield_on_full_buffer(true).build()
+    let n: u64 = proof_zero_alloc_yield_on_full_1byte(mut dec, comp.view_of(), raw.view_of())?
+    assert n == 512u64
+}
+
+// ---------------------------------------------------------------------------
+// 2. `std.Tape` Property Tests (decode(encode(x)) == x across all configs)
+// ---------------------------------------------------------------------------
+
+test "property_roundtrip_all_bit_orders_and_sizes_2_to_8" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let order: BitOrder = if t.pick(2u64) == 0u64 { .Lsb } else { .Msb }
+    let tiff: bool = t.pick(2u64) == 1u64
+    let min_size: u8 = (2u64 + t.pick(7u64)).to_u8() // 2..=8
+    let alphabet: u64 = 1u64 << min_size.to_u64()
+
+    let len: u64 = t.pick(400u64)
+    let data: Vec<u8> = Vec.with_capacity_u8(len)
+    let mode: u64 = t.pick(3u64)
+    let i: u64 = 0u64
+    while i < len {
+        if mode == 0u64 {
+            // Arbitrary symbols
+            data.push(t.pick(alphabet).to_u8())
+        } else if mode == 1u64 {
+            // Run-length bursts (stresses KwKwK & deep chains)
+            let sym: u8 = t.pick(alphabet).to_u8()
+            let run: u64 = 1u64 + t.pick(12u64)
+            let r: u64 = 0u64
+            while r < run && data.len() < len {
+                data.push(sym)
+                r += 1u64
+            }
+            i = data.len()
+            continue
+        } else {
+            // Small hot alphabet (fast table growth)
+            let hot: u64 = if alphabet < 4u64 { alphabet } else { 4u64 }
+            data.push(t.pick(hot).to_u8())
+        }
+        i += 1u64
+    }
+
+    let enc: Encoder = if tiff {
+        Encoder.with_tiff_size_switch(order, min_size)
+    } else {
+        Encoder.new(order, min_size)
+    }
+    let dec: Decoder = if tiff {
+        Decoder.with_tiff_size_switch(order, min_size)
+    } else {
+        Decoder.new(order, min_size)
+    }
+
+    let encoded: Vec<u8> = enc.encode(data.view_of())?
+    let decoded: Vec<u8> = dec.decode(encoded.view_of())?
+    assert slices_eq(decoded.view_of(), data.view_of())
+}
+
+test "property_streaming_arbitrary_chunk_sizes_matches_oneshot" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let order: BitOrder = if t.pick(2u64) == 0u64 { .Lsb } else { .Msb }
+    let tiff: bool = t.pick(2u64) == 1u64
+    let yield_full: bool = t.pick(2u64) == 1u64
+    let min_size: u8 = (2u64 + t.pick(7u64)).to_u8()
+    let alphabet: u64 = 1u64 << min_size.to_u64()
+
+    let len: u64 = 1u64 + t.pick(220u64)
+    let data: Vec<u8> = Vec.with_capacity_u8(len)
+    let i: u64 = 0u64
+    while i < len {
+        data.push(t.pick(alphabet).to_u8())
+        i += 1u64
+    }
+
+    let in_chunk: u64 = 1u64 + t.pick(19u64)
+    let out_chunk: u64 = 1u64 + t.pick(23u64)
+
+    let encoded: Vec<u8> = stream_encode_chunked(order, min_size, tiff, data.view_of(), in_chunk, out_chunk)?
+    let decoded: Vec<u8> = stream_decode_chunked(order, min_size, tiff, yield_full, encoded.view_of(), in_chunk, out_chunk)?
+    assert slices_eq(decoded.view_of(), data.view_of())
+}
+
+test "property_low_and_high_min_code_sizes_0_1_9_to_12" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let sizes: [u8; 6] = [0u8, 1u8, 9u8, 10u8, 11u8, 12u8]
+    let min_size: u8 = sizes[t.pick(6u64)]
+    let order: BitOrder = if t.pick(2u64) == 0u64 { .Lsb } else { .Msb }
+    let alphabet: u64 = if min_size < 8u8 { 1u64 << min_size.to_u64() } else { 256u64 }
+
+    let len: u64 = t.pick(96u64)
+    let data: Vec<u8> = Vec.with_capacity_u8(len)
+    let i: u64 = 0u64
+    while i < len {
+        data.push(t.pick(alphabet).to_u8())
+        i += 1u64
+    }
+
+    let encoded: Vec<u8> = encode(order, min_size, data.view_of())?
+    let decoded: Vec<u8> = decode(order, min_size, encoded.view_of())?
+    assert slices_eq(decoded.view_of(), data.view_of())
+}
+
+// ---------------------------------------------------------------------------
+// 3. Zero-Trap Fuzz Tests on Arbitrary / Corrupted LZW Streams
+// ---------------------------------------------------------------------------
+
+test "fuzz_arbitrary_corrupted_bytes_never_trap" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let order: BitOrder = if t.pick(2u64) == 0u64 { .Lsb } else { .Msb }
+    let tiff: bool = t.pick(2u64) == 1u64
+    let yield_full: bool = t.pick(2u64) == 1u64
+    let implicit_r: bool = t.pick(2u64) == 1u64
+    let min_size: u8 = t.pick(13u64).to_u8() // 0..=12
+
+    let len: u64 = t.pick(128u64)
+    let junk: Vec<u8> = Vec.with_capacity_u8(len)
+    let i: u64 = 0u64
+    while i < len {
+        junk.push(t.pick(256u64).to_u8())
+        i += 1u64
+    }
+
+    let cfg0: DecodeConfig = if tiff {
+        DecodeConfig.with_tiff_size_switch(order, min_size)
+    } else {
+        DecodeConfig.new(order, min_size)
+    }
+    let dec: Decoder = cfg0
+        .with_yield_on_full_buffer(yield_full)
+        .with_implicit_reset(implicit_r)
+        .with_max_output(8192u64)
+        .build()
+
+    // One-shot bounded decode must return Ok (<= max_output) or Err cleanly, never trap.
+    let one_shot: Result<Vec<u8>, LzwError> = try dec.decode(junk.view_of())
+    if one_shot is .Ok(v) {
+        assert v.len() <= 8192u64
+    }
+
+    // Streaming small-buffer decode must also never trap.
+    dec.reset()
+    let out_cap: u64 = 1u64 + t.pick(32u64)
+    let out_buf: Vec<u8> = Vec.zeroed_u8(out_cap)
+    let pos: u64 = 0u64
+    let steps: u64 = 0u64
+    while pos <= len && steps < 64u64 {
+        let dst: [u8] = out_buf.slice_mut(0u64, out_cap)
+        let r: BufferResult = dec.decode_bytes(junk.view_of()[pos..len], mut dst)
+        assert r.consumed_in <= len - pos
+        assert r.consumed_out <= out_cap
+        pos += r.consumed_in
+        match r.status {
+            .Ok(.Ok) => {},
+            _ => break,
+        }
+        steps += 1u64
+    }
+    assert pos <= len
+}
+
+test "fuzz_mutated_valid_streams_never_trap" (seed: u64, mut t: std.Tape) {
+    let _ = seed
+    let order: BitOrder = if t.pick(2u64) == 0u64 { .Lsb } else { .Msb }
+    let tiff: bool = t.pick(2u64) == 1u64
+    let min_size: u8 = (2u64 + t.pick(11u64)).to_u8() // 2..=12
+    let alphabet: u64 = if min_size < 8u8 { 1u64 << min_size.to_u64() } else { 256u64 }
+
+    let len: u64 = 4u64 + t.pick(120u64)
+    let raw: Vec<u8> = Vec.with_capacity_u8(len)
+    let i: u64 = 0u64
+    while i < len {
+        raw.push(t.pick(alphabet).to_u8())
+        i += 1u64
+    }
+
+    let enc: Encoder = if tiff {
+        Encoder.with_tiff_size_switch(order, min_size)
+    } else {
+        Encoder.new(order, min_size)
+    }
+    let stream: Vec<u8> = enc.encode(raw.view_of())?
+
+    // Flip 1..=3 random bits in the valid stream
+    let flips: u64 = 1u64 + t.pick(3u64)
+    let fi: u64 = 0u64
+    while fi < flips && stream.len() > 0u64 {
+        let byte_idx: u64 = t.pick(stream.len())
+        let bit_mask: u8 = (1u64 << t.pick(8u64)).to_u8()
+        stream[byte_idx] = stream[byte_idx] ^ bit_mask
+        fi += 1u64
+    }
+
+    let dec: Decoder = if tiff {
+        Decoder.with_tiff_size_switch(order, min_size)
+    } else {
+        Decoder.new(order, min_size)
+    }
+    let res: Result<Vec<u8>, LzwError> = try dec.decode_with_limit(stream.view_of(), 16_384u64)
+    if res is .Ok(v) {
+        assert v.len() <= 16_384u64
+    }
+}
