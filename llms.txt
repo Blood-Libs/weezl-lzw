@@ -1,0 +1,24 @@
+# weezl-lzw (Blood-Libs)
+
+> Pure-Blood (caps: [], 0 unsafe, freestanding wasm32) zero-dep variable-width LZW (GIF LSB & TIFF MSB/early-change) codec: 8B-packed u64 burst decoder, generation-stamped Fibonacci hash encoder, @budget(max_heap_allocs: 0) & weezl 0.2.1 parity
+
+- Version: v0.1.0
+- Package name: weezl_lzw
+- Install: `blood pkg add github:Blood-Libs/weezl-lzw@v0.1.0 --name weezl_lzw`
+- License: MIT
+- Purity: caps: [], 0 unsafe, freestanding wasm32-unknown-unknown
+- Category: Compression & Archives
+- Repository: https://github.com/Blood-Libs/weezl-lzw
+- Docs: https://blood-libs.github.io/weezl-lzw/
+- Benchmarks: https://blood-libs.github.io/benchmarks/
+
+## Benchmark Summary (vs Rust 1.101, Ryzen 9 9950X3D)
+- Native x86_64: Blood 2.648 ms vs Rust 4.021 ms (1.52x Rust/Blood)
+- WASM32: Blood 3.020 ms vs Rust 4.564 ms
+- Native ELF: Blood 194.6 KiB vs Rust 339.6 KiB (-43%)
+- Peak RSS: Blood 2616 KiB vs Rust 3164 KiB (-17%)
+
+## Modules (3 source files, 3311 LOC, 5 pub fn)
+- `decode.blood` (1127 LOC, 3 pub fn, 1 pub types)
+- `encode.blood` (658 LOC, 2 pub fn, 1 pub types)
+- `types.blood` (238 LOC, 0 pub fn, 8 pub types)

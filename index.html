@@ -1,0 +1,248 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>weezl-lzw | Blood-Libs Pure Blood Library</title>
+  <meta name="description" content="weezl-lzw (v0.1.0): Pure-Blood (caps: [], 0 unsafe, freestanding wasm32) zero-dep variable-width LZW (GIF LSB &amp; TIFF MSB/early-change) codec: 8B-packed u64 burs">
+  <link rel="canonical" href="https://blood-libs.github.io/weezl-lzw/">
+  <link rel="icon" type="image/svg+xml" href="./favicon.svg">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Blood-Libs">
+  <meta property="og:title" content="weezl-lzw | Blood-Libs Pure Blood Library">
+  <meta property="og:description" content="weezl-lzw (v0.1.0): Pure-Blood (caps: [], 0 unsafe, freestanding wasm32) zero-dep variable-width LZW (GIF LSB &amp; TIFF MSB/early-change) codec: 8B-packed u64 burs">
+  <meta property="og:url" content="https://blood-libs.github.io/weezl-lzw/">
+  <meta name="twitter:card" content="summary">
+  <meta name="twitter:title" content="weezl-lzw | Blood-Libs Pure Blood Library">
+  <meta name="twitter:description" content="weezl-lzw (v0.1.0): Pure-Blood (caps: [], 0 unsafe, freestanding wasm32) zero-dep variable-width LZW (GIF LSB &amp; TIFF MSB/early-change) codec: 8B-packed u64 burs">
+  <script>(function(){try{var t=localStorage.getItem("blood-libs-theme");if(!t){t=window.matchMedia&&window.matchMedia("(prefers-color-scheme: dark)").matches?"dark":"light";}document.documentElement.setAttribute("data-theme",t);}catch(e){}})();</script>
+  <link rel="stylesheet" href="./style.css">
+  <script type="application/ld+json">{"@context": "https://schema.org", "@type": "SoftwareSourceCode", "name": "weezl-lzw", "description": "Pure-Blood (caps: [], 0 unsafe, freestanding wasm32) zero-dep variable-width LZW (GIF LSB & TIFF MSB/early-change) codec: 8B-packed u64 burst decoder, generation-stamped Fibonacci hash encoder, @budget(max_heap_allocs: 0) & weezl 0.2.1 parity", "version": "v0.1.0", "programmingLanguage": "Blood", "codeRepository": "https://github.com/Blood-Libs/weezl-lzw", "url": "https://blood-libs.github.io/weezl-lzw/", "license": "https://opensource.org/licenses/MIT", "keywords": ["blood", "blood-lang", "compression", "gif", "lzw", "tiff", "wasm32", "zero-alloc", "zero-unsafe", "weezl"], "dateModified": "2026-12-31"}</script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <div id="live-status" class="sr-only" aria-live="polite"></div>
+  <header class="site-header">
+    <div class="container header-inner">
+      <div class="brand-group">
+        <a class="brand" href="../"><svg class="brand-mark" viewBox="0 0 32 32" width="22" height="22" aria-hidden="true"><rect width="32" height="32" rx="7" fill="#161513"/><path d="M16 5.5 L24.5 17.5 A8.8 8.8 0 1 1 7.5 17.5 Z" fill="#9E1B24"/><path d="M16 5.5 L24.5 17.5 A8.8 8.8 0 0 1 16 26.3 Z" fill="#C9333E"/><path d="M16 11 L20 17.2 A4.2 4.2 0 0 1 16 21.8 Z" fill="#F7F6F3" fill-opacity="0.22"/></svg><span>Blood-Libs</span></a>
+        <span class="crumb-sep" aria-hidden="true">/</span><span class="crumb-current">weezl-lzw</span>
+      </div>
+      <nav class="site-nav" id="site-nav" aria-label="Primary">
+        <a href="#install">Install</a><a href="#benchmarks">Benchmarks</a><a href="#documentation">Docs</a><a href="#api">API</a><a href="#changelog">Changelog</a><a href="https://github.com/Blood-Libs/weezl-lzw" rel="noopener">GitHub</a>
+      </nav>
+      <div class="header-actions">
+        <button type="button" class="icon-btn" id="theme-toggle" aria-label="Switch to dark theme">
+          <span class="theme-label">Dark</span>
+        </button>
+        <button type="button" class="icon-btn menu-toggle" id="menu-toggle" aria-expanded="false" aria-controls="site-nav" aria-label="Toggle navigation menu">
+          Menu
+        </button>
+      </div>
+    </div>
+  </header>
+  <main id="main">
+    
+    <section class="masthead">
+      <div class="container">
+        <h1>weezl-lzw</h1>
+        <p class="masthead-sub">Pure-Blood (caps: [], 0 unsafe, freestanding wasm32) zero-dep variable-width LZW (GIF LSB &amp; TIFF MSB/early-change) codec: 8B-packed u64 burst decoder, generation-stamped Fibonacci hash encoder, @budget(max_heap_allocs: 0) &amp; weezl 0.2.1 parity</p>
+        <div class="meta-line"><span>Version <strong class="mono">v0.1.0</strong></span><span>License <strong>MIT</strong></span><span>Purity <strong class="mono">caps: []</strong>, 0 unsafe</span><span>Target <strong class="mono">wasm32-unknown-unknown</strong></span><span>Tests <strong class="tnum">33/33 native passed</strong> (0.78s)</span><span>Upstream <strong>weezl 0.2.1</strong></span></div>
+        <div class="cta-row">
+          <a class="btn-primary" href="https://github.com/Blood-Libs/weezl-lzw" rel="noopener">View source on GitHub</a>
+          <a class="btn-quiet" href="https://github.com/Blood-Libs/weezl-lzw/releases/tag/v0.1.0" rel="noopener">Release v0.1.0</a>
+          <a class="btn-quiet" href="../benchmarks/">All benchmarks</a>
+        </div>
+      </div>
+    </section>
+
+    <div class="container">
+      <section class="section" id="install">
+        <h2>Install</h2>
+        <p class="section-lead">Requires Blood <span class="mono">v0.0.26</span>. Core library declares <span class="mono">caps: []</span> and uses zero <span class="mono">unsafe</span> blocks.</p>
+        <div class="install-grid">
+          <div class="copy-block">
+            <div class="copy-head">
+              <span class="mono">CLI (blood pkg add)</span>
+              <button type="button" class="copy-btn" data-copy="install-cmd" aria-label="Copy install command">Copy</button>
+            </div>
+            <pre><code id="install-cmd"><span class="tok-kw">blood</span> <span class="tok-kw">pkg</span> <span class="tok-kw">add</span> github:Blood-Libs/weezl-lzw@v0.1.0 --name weezl_lzw</code></pre>
+          </div>
+          <div class="copy-block">
+            <div class="copy-head">
+              <span class="mono">package.blood</span>
+              <button type="button" class="copy-btn" data-copy="pkg-blood-snip" aria-label="Copy package.blood snippet">Copy</button>
+            </div>
+            <pre><code id="pkg-blood-snip"><span class="tok-kw">Package</span> {
+    name: <span class="tok-str">&quot;my_app&quot;</span>
+    src: <span class="tok-str">&quot;.&quot;</span>
+    deps: [<span class="tok-kw">Dep</span> { name: <span class="tok-str">&quot;weezl_lzw&quot;</span>, caps: [] }]
+    caps: []
+}</code></pre>
+          </div>
+        </div>
+      </section>
+
+      
+        <section class="section" id="benchmarks">
+          <h2>Benchmarks vs Rust 1.101</h2>
+          <p class="section-lead">Measured on AMD Ryzen 9 9950X3D (Ubuntu 24.04, Blood v0.0.26, rustc 1.101.0) with deterministic fixtures and exact FNV-1a parity checksums. Full suite in <a href="../benchmarks/">Blood-Libs Benchmarks</a>.</p>
+          <div class="bench-grid">
+            <div class="bench-panel">
+              <div class="bench-panel-head">
+                <span class="bench-panel-title">Native x86_64 latency</span>
+                <span class="bench-verdict is-blood">Blood 1.52x faster</span>
+              </div>
+              <div class="bar-row"><span class="bar-label">Blood</span><div class="bar-track"><div class="bar-fill blood" style="width:65.9%"></div></div><span class="bar-val">2.648 ms</span></div>
+              <div class="bar-row"><span class="bar-label">Rust</span><div class="bar-track"><div class="bar-fill rust" style="width:100.0%"></div></div><span class="bar-val">4.021 ms</span></div>
+              <p class="bench-note">14 iters per sample, 15 ABBA rounds, lower is faster.</p>
+            </div>
+            
+            <div class="bench-panel">
+              <div class="bench-panel-head">
+                <span class="bench-panel-title">WASM32 freestanding (Node v22 V8)</span>
+                <span class="bench-verdict is-blood">Blood 1.51x faster</span>
+              </div>
+              <div class="bar-row"><span class="bar-label">Blood</span><div class="bar-track"><div class="bar-fill blood" style="width:66.2%"></div></div><span class="bar-val">3.020 ms</span></div>
+              <div class="bar-row"><span class="bar-label">Rust</span><div class="bar-track"><div class="bar-fill rust" style="width:100.0%"></div></div><span class="bar-val">4.564 ms</span></div>
+              <p class="bench-note">10 iters per sample, 0 host imports, lower is faster.</p>
+            </div>
+            <div class="bench-panel">
+              <div class="bench-panel-head">
+                <span class="bench-panel-title">Native ELF binary size</span>
+                <span class="bench-verdict is-blood">-43% vs Rust</span>
+              </div>
+              <div class="bar-row"><span class="bar-label">Blood</span><div class="bar-track"><div class="bar-fill blood" style="width:57.3%"></div></div><span class="bar-val">194.6 KiB</span></div>
+              <div class="bar-row"><span class="bar-label">Rust</span><div class="bar-track"><div class="bar-fill rust" style="width:100.0%"></div></div><span class="bar-val">339.6 KiB</span></div>
+              <p class="bench-note">WASM Oz gzip: <strong>8.5 KiB</strong> vs Rust 15.4 KiB (-45%)</p>
+            </div>
+            <div class="bench-panel">
+              <div class="bench-panel-head">
+                <span class="bench-panel-title">Native peak RSS</span>
+                <span class="bench-verdict is-blood">-17% vs Rust</span>
+              </div>
+              <div class="bar-row"><span class="bar-label">Blood</span><div class="bar-track"><div class="bar-fill blood" style="width:82.7%"></div></div><span class="bar-val">2616 KiB</span></div>
+              <div class="bar-row"><span class="bar-label">Rust</span><div class="bar-track"><div class="bar-fill rust" style="width:100.0%"></div></div><span class="bar-val">3164 KiB</span></div>
+              <p class="bench-note">Measured with default overflow traps enabled in Blood.</p>
+            </div>
+          </div>
+          
+          <div class="verify-box">
+            <div><span class="verify-label">Fixture size</span><span class="verify-val">352336 bytes</span></div>
+            <div><span class="verify-label">FNV-1a parity checksum</span><span class="verify-val">9674476684090802235</span></div>
+            <div><span class="verify-label">5x liveness scaling</span><span class="verify-val">Blood 4.98x / Rust 4.95x</span></div>
+            <div style="grid-column: 1 / -1;"><span class="verify-label">Fixture SHA-256</span><span class="verify-val">d52453d774e97d687bb97b1ab6a6944117ef9b964e20fcd8982fc7694e651d9a</span></div>
+          </div>
+          <div class="caveat-box"><strong>Methodology note</strong><p><strong>Blood is 1.52× faster natively</strong> (<code>2.648 ms</code> vs <code>4.021 ms</code>) and <strong>Blood is 1.51× faster in WASM32</strong> (-45% <code>Oz</code> gz), with <code>0 unsafe</code>, <code>caps: []</code>, -43% native ELF, and -17% Peak RSS.</p></div>
+        </section>
+
+      <section class="section" id="documentation">
+        <h2>Documentation</h2>
+        <div class="prose"><p>Clean-room, high-throughput <strong>variable-width LZW</strong> encoder and decoder in pure <strong>Blood <code>v0.0.26</code></strong> with full semantic parity against <a href="https://github.com/image-rs/weezl" rel="noopener"><code>image-rs/weezl</code></a> (<code>weezl 0.2.1</code>, 253M+ crates.io downloads, <code>MIT OR Apache-2.0</code>), supporting both <strong>GIF (LSB-first)</strong> and <strong>TIFF (MSB-first, standard &amp; early-change)</strong> streams.</p>
+<h2 id="doc-capabilities-scope">Capabilities &amp; Scope<a class="heading-anchor" href="#doc-capabilities-scope" aria-label="Link to section">#</a></h2>
+<ul><li><strong>Bit Orders &amp; Code Widths (<code>types.blood</code>):</strong></li><li><code>BitOrder.Lsb</code> (GIF89a least-significant-bit-first) and <code>BitOrder.Msb</code> (TIFF 6.0 most-significant-bit-first).</li><li>Full <code>min_code_size</code> range <code>0..=12</code> (including standard <code>2..=8</code>, degenerate <code>0</code>/<code>1</code>, and <code>12</code>-bit non-wrapping edge cases).</li><li>Standard GIF code-width switching and TIFF early-change switching (<code>with_tiff_size_switch</code>).</li><li><strong>High-Throughput Streaming Decoder (<code>decode.blood</code>):</strong></li><li>Flat <code>4096</code>-entry table storing 8-byte-packed <code>u64</code> suffix chunks + <code>prevs</code>/<code>firsts</code>/<code>depths</code> arrays (allocated once in <code>Decoder.new</code>, O(1) reset on <code>CLEAR</code> and <code>Decoder.reset</code>).</li><li>Branch-free 64-bit LSB/MSB bit refill, 6-code burst decoding, and 8-byte <code>store_u64_le_slice</code> word reconstruction (<code>reconstruct_fast</code> when output slack &gt;= 8 bytes, exact <code>reconstruct_into</code> otherwise).</li><li>Handles <code>CLEAR</code>, <code>END</code> (<code>EOI</code>), deferred clear on full 4096-entry tables without overwriting base entries, KwKwK (<code>cScSc</code>), implicit reset (streams missing a leading <code>CLEAR</code>), <code>yield_on_full_buffer</code> (<code>libtiff</code> mode), and anti-bomb <code>max_output</code> (<code>decode_with_limit</code> / <code>DecodeConfig.with_max_output</code>).</li><li><strong>Zero-Allocation Streaming Encoder (<code>encode.blood</code>):</strong></li><li>Flat <code>8192</code>-slot single-<code>u64</code> generation-stamped open-addressed hash table (<code>(generation: u32, key: u20, child: u12)</code>) with 64-bit Fibonacci hashing and O(1) dictionary clear on <code>CLEAR</code> and <code>Encoder.reset</code>.</li><li>Unrolled first-probe 8-bit fast path, 64-bit bit accumulator with 32-bit <code>store_u32_le/be_slice</code> fast flush, automatic <code>CLEAR</code> emission on table saturation, and resumable <code>InvalidCode</code> rejection on out-of-range symbols.</li><li><strong>Proven Zero-Allocation Hot Paths (<code>@budget(max_heap_allocs: 0)</code>):</strong></li><li>Both <code>encode_bytes</code> / <code>encode_to_slice</code> and <code>decode_bytes</code> / <code>decode_to_slice</code> (plus <code>Encoder.reset</code> and <code>Decoder.reset</code>) perform <strong>0 heap allocations</strong> across LSB/GIF, MSB/TIFF, <code>with_tiff_size_switch</code>, and <code>yield_on_full_buffer</code> 1-byte streaming.</li></ul>
+<h2 id="doc-installation">Installation<a class="heading-anchor" href="#doc-installation" aria-label="Link to section">#</a></h2>
+<p>Add <code>weezl_lzw</code> to your <code>package.blood</code>:</p>
+<div class="copy-block"><div class="copy-head"><span class="mono">blood</span><button type="button" class="copy-btn" data-copy="doc-code-1" aria-label="Copy blood snippet">Copy</button></div><pre><code id="doc-code-1"><span class="tok-kw">Package</span> {
+    name: <span class="tok-str">&quot;my_app&quot;</span>
+    src: <span class="tok-str">&quot;.&quot;</span>
+    deps: [
+        <span class="tok-kw">Dep</span> { name: <span class="tok-str">&quot;weezl_lzw&quot;</span>, git: <span class="tok-str">&quot;https://github.com/Blood-Libs/weezl-lzw&quot;</span>, tag: <span class="tok-str">&quot;v0.1.0&quot;</span>, caps: [] }
+    ]
+    caps: []
+}</code></pre></div>
+<h2 id="doc-quick-start">Quick Start<a class="heading-anchor" href="#doc-quick-start" aria-label="Link to section">#</a></h2>
+<h3 id="doc-one-shot-encode-decode-gif-lsb-tiff-early-change-msb">One-Shot Encode &amp; Decode (GIF LSB &amp; TIFF Early-Change MSB)<a class="heading-anchor" href="#doc-one-shot-encode-decode-gif-lsb-tiff-early-change-msb" aria-label="Link to section">#</a></h3>
+<div class="copy-block"><div class="copy-head"><span class="mono">blood</span><button type="button" class="copy-btn" data-copy="doc-code-2" aria-label="Copy blood snippet">Copy</button></div><pre><code id="doc-code-2"><span class="tok-kw">let</span> raw: [<span class="tok-type">u8</span>] = <span class="tok-str">&quot;Hello, world! LZW compression in pure Blood.&quot;</span>
+
+<span class="tok-com">// GIF-style LSB-first (min_code_size = 8)</span>
+<span class="tok-kw">let</span> gif_lzw: <span class="tok-type">Vec</span>&lt;<span class="tok-type">u8</span>&gt; = weezl_lzw.encode(.Lsb, <span class="tok-num">8u8</span>, raw)?
+<span class="tok-kw">let</span> gif_out: <span class="tok-type">Vec</span>&lt;<span class="tok-type">u8</span>&gt; = weezl_lzw.decode(.Lsb, <span class="tok-num">8u8</span>, gif_lzw.view_of())?
+
+<span class="tok-com">// TIFF-style MSB-first with early-change code-width switch</span>
+<span class="tok-kw">let</span> tiff_lzw: <span class="tok-type">Vec</span>&lt;<span class="tok-type">u8</span>&gt; = weezl_lzw.encode_tiff(.Msb, <span class="tok-num">8u8</span>, raw)?
+<span class="tok-kw">let</span> tiff_out: <span class="tok-type">Vec</span>&lt;<span class="tok-type">u8</span>&gt; = weezl_lzw.decode_tiff(.Msb, <span class="tok-num">8u8</span>, tiff_lzw.view_of())?</code></pre></div>
+<h3 id="doc-zero-allocation-streaming-with-reusable-encoder-decoder">Zero-Allocation Streaming with Reusable <code>Encoder</code> &amp; <code>Decoder</code><a class="heading-anchor" href="#doc-zero-allocation-streaming-with-reusable-encoder-decoder" aria-label="Link to section">#</a></h3>
+<div class="copy-block"><div class="copy-head"><span class="mono">blood</span><button type="button" class="copy-btn" data-copy="doc-code-3" aria-label="Copy blood snippet">Copy</button></div><pre><code id="doc-code-3"><span class="tok-kw">let</span> enc: weezl_lzw.Encoder = weezl_lzw.Encoder.new(.Lsb, <span class="tok-num">8u8</span>)
+<span class="tok-kw">let</span> dec: weezl_lzw.Decoder = weezl_lzw.Decoder.new(.Lsb, <span class="tok-num">8u8</span>)
+<span class="tok-kw">let</span> comp_buf: [<span class="tok-type">u8</span>; <span class="tok-num">256</span>] = [<span class="tok-num">0u8</span>; <span class="tok-num">256</span>]
+<span class="tok-kw">let</span> out_buf: [<span class="tok-type">u8</span>; <span class="tok-num">256</span>] = [<span class="tok-num">0u8</span>; <span class="tok-num">256</span>]
+
+<span class="tok-kw">let</span> clen: <span class="tok-type">u64</span> = enc.encode_to_slice(<span class="tok-str">&quot;Streaming LZW with zero heap allocs!&quot;</span>, <span class="tok-kw">mut</span> comp_buf)?
+<span class="tok-kw">let</span> dlen: <span class="tok-type">u64</span> = dec.decode_to_slice(comp_buf[<span class="tok-num">0u64</span>..clen], <span class="tok-kw">mut</span> out_buf)?
+
+<span class="tok-com">// O(1) reset without reallocating tables</span>
+enc.reset()
+dec.reset()</code></pre></div>
+<h3 id="doc-anti-bomb-bounded-decoding-libtiff-yield-on-full">Anti-Bomb Bounded Decoding &amp; <code>libtiff</code> Yield-on-Full<a class="heading-anchor" href="#doc-anti-bomb-bounded-decoding-libtiff-yield-on-full" aria-label="Link to section">#</a></h3>
+<div class="copy-block"><div class="copy-head"><span class="mono">blood</span><button type="button" class="copy-btn" data-copy="doc-code-4" aria-label="Copy blood snippet">Copy</button></div><pre><code id="doc-code-4"><span class="tok-kw">let</span> dec: weezl_lzw.Decoder = weezl_lzw.DecodeConfig.with_tiff_size_switch(.Msb, <span class="tok-num">8u8</span>)
+    .with_yield_on_full_buffer(<span class="tok-kw">true</span>)
+    .with_max_output(<span class="tok-num">1_048_576u64</span>)
+    .build()</code></pre></div>
+<h2 id="doc-parity-coverage-vs-upstream-weezl-021">Parity &amp; Coverage vs Upstream <code>weezl 0.2.1</code><a class="heading-anchor" href="#doc-parity-coverage-vs-upstream-weezl-021" aria-label="Link to section">#</a></h2>
+<div class="table-wrap"><table><thead><tr><th>Capability</th><th>Upstream <code>weezl 0.2.1</code></th><th><code>weezl_lzw</code> <code>v0.1.0</code></th></tr></thead><tbody><tr><td><code>BitOrder::Lsb</code> (GIF) &amp; <code>BitOrder::Msb</code> (TIFF)</td><td>Yes</td><td>Yes</td></tr><tr><td><code>min_code_size</code> <code>0..=12</code> (incl. <code>0</code>, <code>1</code>, <code>2..=8</code>, <code>12</code>)</td><td>Yes</td><td>Yes</td></tr><tr><td>TIFF early-change (<code>with_tiff_size_switch</code>)</td><td>Yes</td><td>Yes</td></tr><tr><td><code>yield_on_full_buffer</code> (<code>libtiff</code> mode)</td><td>Yes</td><td>Yes</td></tr><tr><td>Implicit reset (missing initial <code>CLEAR</code>)</td><td>Yes</td><td>Yes (configurable)</td></tr><tr><td>Deferred <code>CLEAR</code> on saturated 4096-entry table</td><td>Yes</td><td>Yes</td></tr><tr><td>KwKwK (<code>cScSc</code>) special case (direct + buffered spill)</td><td>Yes</td><td>Yes</td></tr><tr><td>Zero-allocation streaming <code>decode_bytes</code></td><td>Yes</td><td>Yes (<code>@budget(max_heap_allocs: 0)</code>)</td></tr><tr><td>Zero-allocation streaming <code>encode_bytes</code></td><td>No (<code>Tree</code> grows <code>Vec</code>s)</td><td>Yes (<code>@budget(max_heap_allocs: 0)</code>, O(1) clear)</td></tr><tr><td>Anti-bomb <code>max_output</code> bound (<code>OutputLimitExceeded</code>)</td><td>Manual loop</td><td>Built-in (<code>decode_with_limit</code> / <code>with_max_output</code>)</td></tr><tr><td>Fallible constructors (<code>try_new</code> -&gt; <code>InvalidCodeSize</code>)</td><td>Panics only</td><td>Both <code>new</code> (<code>requires</code>) and <code>try_new</code></td></tr><tr><td><code>std::io</code> / <code>futures</code> async adapters (<code>IntoStream</code>/<code>IntoAsync</code>)</td><td>Optional features</td><td>Sans-IO core (<code>caps: []</code>, freestanding <code>wasm32</code>)</td></tr></tbody></table></div>
+<h2 id="doc-known-limitations">Known Limitations<a class="heading-anchor" href="#doc-known-limitations" aria-label="Link to section">#</a></h2>
+<ul><li><code>weezl_lzw</code> is intentionally a pure sans-IO library (<code>caps: []</code>, <code>0 unsafe</code>, freestanding <code>wasm32-unknown-unknown</code>); blocking <code>std::io::Write</code> / async <code>futures</code> stream adapters are omitted so the crate carries zero OS or async runtime capabilities. Callers stream directly through <code>decode_bytes</code> / <code>encode_bytes</code> or <code>decode_into</code> / <code>encode_into</code>.</li></ul>
+<h2 id="doc-benchmarks-blood-v0026-pkg-v010-vs-rust-1101">Benchmarks (Blood <code>v0.0.26</code> / pkg <code>v0.1.0</code> vs Rust <code>1.101</code>)<a class="heading-anchor" href="#doc-benchmarks-blood-v0026-pkg-v010-vs-rust-1101" aria-label="Link to section">#</a></h2>
+<p>Measured on Linux x86_64 (AMD Ryzen 9 9950X3D, Ubuntu 24.04 Docker, Clang 18.1.3, LLD/<code>wasm-ld</code> 18.1.3, <code>rustc 1.101.0</code>, Node.js v22.24.0 V8, <code>wasm-opt</code> 108, <code>gzip -9 -n</code>) against <code>weezl</code> 0.2.1 using identical fixtures, identical FNV-1a 64-bit output checksums (<code>9674476684090802235</code>), ABBA interleaving, and <code>5×</code> liveness gates. Full harness and all 330 libraries: <a href="../benchmarks/"><code>Blood-Libs/benchmarks</code></a>.</p>
+<p><strong>Workload:</strong> 305-weezl-lzw Benchmark Workload (GIF LSB &amp; TIFF MSB/Early-Change LZW Encode + Decode)</p>
+<div class="table-wrap"><table><thead><tr><th>Metric</th><th class="num">Blood <code>v0.0.26</code> (<code>0 unsafe</code>)</th><th class="num">Rust <code>1.101</code> (<code>lto=fat</code>)</th><th>Comparison</th></tr></thead><tbody><tr><td><strong>Native x86_64 speed</strong> (median, 15 ABBA)</td><td class="num">2.648 ms/call</td><td class="num">4.021 ms/call</td><td><strong>Blood 1.52× faster</strong></td></tr><tr><td><strong>Native Peak RSS</strong> (<code>/usr/bin/time -v</code>)</td><td class="num">2616 KiB</td><td class="num">3164 KiB</td><td>-17%</td></tr><tr><td><strong>Native ELF binary</strong> (stripped release)</td><td class="num">194.6 KiB</td><td class="num">339.6 KiB</td><td>-43%</td></tr><tr><td><strong>Release build time</strong> (cold)</td><td class="num">2.0s</td><td class="num">2.5s</td><td>1.3× faster Blood build</td></tr><tr><td><strong>WASM32 speed</strong> (Node V8, 0 host imports)</td><td class="num">3.020 ms/call</td><td class="num">4.564 ms/call</td><td><strong>Blood 1.51× faster</strong></td></tr><tr><td><strong>WASM32 <code>speed</code> size</strong> (raw / <code>gzip -9 -n</code>)</td><td class="num">54.7 KiB / <strong>16.6 KiB</strong></td><td class="num">61.1 KiB / 19.1 KiB</td><td>-13% gzip</td></tr><tr><td><strong>WASM32 <code>size + wasm-opt -Oz</code></strong> (raw / gz)</td><td class="num">16.1 KiB / <strong>8.5 KiB</strong></td><td class="num">40.4 KiB / 15.4 KiB</td><td>-45% gzip</td></tr><tr><td><strong>Native LLVM test suite</strong> (<code>--engine native</code>)</td><td class="num"><code>ok listed=0 picked=33 executed=33 passed=33 failed=0 skipped=0 refused=0</code> (0.78s)</td><td class="num">—</td><td>0 failed, 0 refused</td></tr></tbody></table></div>
+<blockquote><p><strong>Honest note:</strong> <strong>Blood is 1.52× faster natively</strong> (<code>2.648 ms</code> vs <code>4.021 ms</code>) and <strong>Blood is 1.51× faster in WASM32</strong> (-45% <code>Oz</code> gz), with <code>0 unsafe</code>, <code>caps: []</code>, -43% native ELF, and -17% Peak RSS.</p></blockquote>
+<h2 id="doc-credits-license">Credits &amp; License<a class="heading-anchor" href="#doc-credits-license" aria-label="Link to section">#</a></h2>
+<ul><li>Licensed under the <strong>MIT License</strong> (see <a href="https://github.com/Blood-Libs/weezl-lzw/blob/main/LICENSE" rel="noopener"><code>LICENSE</code></a>).</li><li>Upstream attribution and specification notes are documented in <a href="https://github.com/Blood-Libs/weezl-lzw/blob/main/NOTICE.md" rel="noopener"><code>NOTICE.md</code></a>.</li></ul></div>
+      </section>
+
+      
+    <section class="section" id="api">
+      <h2>API &amp; Modules</h2>
+      <p class="section-lead">6 Blood files, 3,311 LOC, 5 public functions, and 10 public types/constants extracted directly from <span class="mono">main</span>.</p>
+      
+      <div class="toolbar">
+        <div class="field field-search">
+          <label for="mod-search">Filter modules and symbols</label>
+          <input id="mod-search" class="input" type="search" placeholder="Search file path, pub fn, struct, enum..." autocomplete="off">
+        </div>
+      </div>
+      <div class="results-bar">
+        <span id="mod-count">Showing 5 of 5 files</span>
+      </div>
+      <div class="module-list" id="mod-list">
+        <details class="module-row" data-search="decode.blood pub fn decode(order: bitorder, min_code_size: u8, data: [u8]) -&gt; vec&lt;u8&gt; fails pub fn decode_tiff(order: bitorder, min_code_size: u8, data: [u8]) -&gt; vec&lt;u8&gt; fails pub fn decode_with_limit( order: bitorder, min_code_size: u8, data: [u8], max_output: u64, ) -&gt; vec&lt;u8&gt; fails pub struct decoder"><summary><span class="mod-file">decode.blood</span><span class="mod-meta mod-hide-sm">1127 LOC</span><span class="mod-meta mod-hide-sm">1 types</span><span class="mod-meta">3 pub fn</span></summary><div class="mod-body"><p class="mod-group-label">Public types & constants</p><ul class="mod-sig-list"><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> Decoder</li></ul><p class="mod-group-label">Public functions</p><ul class="mod-sig-list"><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> decode(order: BitOrder, min_code_size: <span class="tok-type">u8</span>, data: [<span class="tok-type">u8</span>]) -&gt; <span class="tok-type">Vec</span>&lt;<span class="tok-type">u8</span>&gt; <span class="tok-kw">fails</span></li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> decode_tiff(order: BitOrder, min_code_size: <span class="tok-type">u8</span>, data: [<span class="tok-type">u8</span>]) -&gt; <span class="tok-type">Vec</span>&lt;<span class="tok-type">u8</span>&gt; <span class="tok-kw">fails</span></li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> decode_with_limit( order: BitOrder, min_code_size: <span class="tok-type">u8</span>, data: [<span class="tok-type">u8</span>], max_output: <span class="tok-type">u64</span>, ) -&gt; <span class="tok-type">Vec</span>&lt;<span class="tok-type">u8</span>&gt; <span class="tok-kw">fails</span></li></ul><p style="margin:0.75rem 0 0;font-size:0.8125rem;"><a href="https://github.com/Blood-Libs/weezl-lzw/blob/main/decode.blood" rel="noopener">View decode.blood on GitHub</a></p></div></details><details class="module-row" data-search="encode.blood pub fn encode(order: bitorder, min_code_size: u8, data: [u8]) -&gt; vec&lt;u8&gt; fails pub fn encode_tiff(order: bitorder, min_code_size: u8, data: [u8]) -&gt; vec&lt;u8&gt; fails pub struct encoder"><summary><span class="mod-file">encode.blood</span><span class="mod-meta mod-hide-sm">658 LOC</span><span class="mod-meta mod-hide-sm">1 types</span><span class="mod-meta">2 pub fn</span></summary><div class="mod-body"><p class="mod-group-label">Public types & constants</p><ul class="mod-sig-list"><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> Encoder</li></ul><p class="mod-group-label">Public functions</p><ul class="mod-sig-list"><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> encode(order: BitOrder, min_code_size: <span class="tok-type">u8</span>, data: [<span class="tok-type">u8</span>]) -&gt; <span class="tok-type">Vec</span>&lt;<span class="tok-type">u8</span>&gt; <span class="tok-kw">fails</span></li><li><span class="tok-kw">pub</span> <span class="tok-kw">fn</span> encode_tiff(order: BitOrder, min_code_size: <span class="tok-type">u8</span>, data: [<span class="tok-type">u8</span>]) -&gt; <span class="tok-type">Vec</span>&lt;<span class="tok-type">u8</span>&gt; <span class="tok-kw">fails</span></li></ul><p style="margin:0.75rem 0 0;font-size:0.8125rem;"><a href="https://github.com/Blood-Libs/weezl-lzw/blob/main/encode.blood" rel="noopener">View encode.blood on GitHub</a></p></div></details><details class="module-row" data-search="types.blood  pub const max_codesize pub const max_entries pub enum bitorder pub enum lzwstatus pub enum lzwerror pub struct bufferresult pub struct decodeconfig pub struct encodeconfig"><summary><span class="mod-file">types.blood</span><span class="mod-meta mod-hide-sm">238 LOC</span><span class="mod-meta mod-hide-sm">8 types</span><span class="mod-meta">0 pub fn</span></summary><div class="mod-body"><p class="mod-group-label">Public types & constants</p><ul class="mod-sig-list"><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> MAX_CODESIZE</li><li><span class="tok-kw">pub</span> <span class="tok-kw">const</span> MAX_ENTRIES</li><li><span class="tok-kw">pub</span> <span class="tok-kw">enum</span> BitOrder</li><li><span class="tok-kw">pub</span> <span class="tok-kw">enum</span> LzwStatus</li><li><span class="tok-kw">pub</span> <span class="tok-kw">enum</span> LzwError</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> BufferResult</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> DecodeConfig</li><li><span class="tok-kw">pub</span> <span class="tok-kw">struct</span> EncodeConfig</li></ul><p style="margin:0.75rem 0 0;font-size:0.8125rem;"><a href="https://github.com/Blood-Libs/weezl-lzw/blob/main/types.blood" rel="noopener">View types.blood on GitHub</a></p></div></details><details class="module-row" data-search="budget_property_tests.blood test suite"><summary><span class="mod-file">budget_property_tests.blood</span><span class="mod-meta mod-hide-sm">357 LOC</span><span class="mod-meta mod-hide-sm">Test suite</span><span class="mod-meta">0 tests</span></summary><div class="mod-body"><p style="margin:0;font-size:0.8125rem;">Verification test file. <a href="https://github.com/Blood-Libs/weezl-lzw/blob/main/budget_property_tests.blood" rel="noopener">View budget_property_tests.blood on GitHub</a></p></div></details><details class="module-row" data-search="weezl_lzw_tests.blood test suite"><summary><span class="mod-file">weezl_lzw_tests.blood</span><span class="mod-meta mod-hide-sm">931 LOC</span><span class="mod-meta mod-hide-sm">Test suite</span><span class="mod-meta">0 tests</span></summary><div class="mod-body"><p style="margin:0;font-size:0.8125rem;">Verification test file. <a href="https://github.com/Blood-Libs/weezl-lzw/blob/main/weezl_lzw_tests.blood" rel="noopener">View weezl_lzw_tests.blood on GitHub</a></p></div></details>
+      </div>
+    </section>
+
+      
+        <section class="section" id="changelog">
+          <h2>Changelog</h2>
+          <div class="prose"><p>All notable changes to <code>weezl_lzw</code> (<code>Blood-Libs/weezl-lzw</code>) are documented here.</p>
+<h2 id="chg-010---2026-12-31">[0.1.0] - 2026-12-31<a class="heading-anchor" href="#chg-010---2026-12-31" aria-label="Link to section">#</a></h2>
+<h3 id="chg-added">Added<a class="heading-anchor" href="#chg-added" aria-label="Link to section">#</a></h3>
+<ul><li><strong>Core Types &amp; Builders (<code>types.blood</code>):</strong> <code>BitOrder</code> (<code>Lsb</code>, <code>Msb</code>), <code>LzwStatus</code> (<code>Ok</code>, <code>NoProgress</code>, <code>Done</code>), <code>LzwError</code> (<code>InvalidCode</code>, <code>OutputLimitExceeded</code>, <code>InvalidCodeSize</code>, <code>BufferOverflow</code>), <code>BufferResult</code>, <code>DecodeConfig</code> (<code>with_tiff_size_switch</code>, <code>with_yield_on_full_buffer</code>, <code>with_implicit_reset</code>, <code>with_max_output</code>), <code>EncodeConfig</code>, <code>MAX_CODESIZE</code> (<code>12</code>), and <code>MAX_ENTRIES</code> (<code>4096</code>).</li><li><strong>High-Throughput Streaming LZW Decoder (<code>decode.blood</code>):</strong></li><li>8-byte-packed <code>u64</code> streaming suffix table (<code>4096</code> entries), branch-free 64-bit LSB/MSB bit refill, 6-code burst decoding, and branch-free 8-byte chunk reconstruction (<code>reconstruct_fast</code> / exact <code>reconstruct_into</code>).</li><li>Full <code>weezl 0.2.1</code> semantics: <code>min_code_size</code> <code>0..=12</code>, GIF LSB-first and TIFF MSB-first, TIFF early-change <code>with_tiff_size_switch</code>, deferred clear on saturated 4096-entry dictionaries, KwKwK (<code>cScSc</code>), implicit reset, <code>yield_on_full_buffer</code> (<code>libtiff</code> mode), O(1) <code>reset()</code>, anti-bomb <code>max_output</code> / <code>decode_with_limit</code>, and zero-allocation streaming <code>decode_bytes</code> / <code>decode_to_slice</code>.</li><li><strong>High-Throughput Streaming LZW Encoder (<code>encode.blood</code>):</strong></li><li>Flat <code>8192</code>-slot single-<code>u64</code> generation-stamped open-addressed hash table with Fibonacci hashing, unrolled first-probe 8-bit fast path, O(1) dictionary reset on <code>CLEAR</code> and <code>reset()</code>, and 32-bit <code>store_u32_le/be_slice</code> flushing.</li><li>Full <code>weezl 0.2.1</code> semantics: <code>min_code_size</code> <code>0..=12</code>, GIF standard &amp; TIFF early-change <code>with_tiff_size_switch</code>, automatic <code>CLEAR</code> emission on table saturation, resumable invalid-symbol rejection, and zero-allocation streaming <code>encode_bytes</code> / <code>encode_to_slice</code>.</li><li><strong>Verification Suite:</strong> 33 VM tests across <code>weezl_lzw_tests.blood</code> (25 unit, regression, and edge-case tests porting all upstream <code>weezl 0.2.1</code> tests) and <code>budget_property_tests.blood</code> (3 <code>@budget(max_heap_allocs: 0)</code> proofs across LSB/GIF, MSB/TIFF, early-change, and 1-byte <code>yield_on_full</code> streaming; 3 <code>std.Tape</code> property suites; and 2 zero-trap fuzz suites).</li></ul></div>
+        </section>
+
+      <section class="section" id="related">
+        <h2>Related Packages</h2>
+        <p class="section-lead">Category: Compression &amp; Archives. Topics: blood, blood-lang, compression, gif, lzw, tiff, wasm32, zero-alloc, zero-unsafe, weezl.</p>
+        <div class="related-grid"><a class="pkg-card" href="../zstd/"><div class="pkg-card-top"><span class="pkg-name">zstd</span><span class="pkg-ver">v0.2.0</span></div><p class="pkg-desc">RFC 8878 Zstandard (Zstd) decoder and encoder with Huff0, FSE, XXH64, dictionaries, and anti-zip-bomb limits</p></a><a class="pkg-card" href="../bzip2/"><div class="pkg-card-top"><span class="pkg-name">bzip2</span><span class="pkg-ver">v0.1.0</span></div><p class="pkg-desc">BZip2 BWT/MTF/2-level Huffman decoder &amp; levels 1-9 encoder with multi-stream, CRC-32, randomized blocks &amp; libbz2 byte-exact interop</p></a><a class="pkg-card" href="../cab-archive/"><div class="pkg-card-top"><span class="pkg-name">cab-archive</span><span class="pkg-ver">v0.1.0</span></div><p class="pkg-desc">Microsoft Cabinet (.cab) MS-CAB v1.3 codec with CSUMCompute checksum, pure-Blood RFC 1951 MSZIP DEFLATE/INFLATE 32 KiB sliding-window &amp; CabinetWriter</p></a><a class="pkg-card" href="../lzfse-lzss/"><div class="pkg-card-top"><span class="pkg-name">lzfse-lzss</span><span class="pkg-ver">v0.1.0</span></div><p class="pkg-desc">Apple LZFSE (bvx-/bvxn/bvx1/bvx2/bvx$) &amp; LZVN lossless compression codec: 4-way FSE, VLC tables, SIMD match copy, reusable decoder/encoder &amp; anti-zip-bomb guards</p></a><a class="pkg-card" href="../sevenz-archive/"><div class="pkg-card-top"><span class="pkg-name">sevenz-archive</span><span class="pkg-ver">v0.1.0</span></div><p class="pkg-desc">7-Zip (.7z) archive container &amp; pure compression pipeline: Copy, Delta, BCJ x86, LZMA1, LZMA2, Deflate, solid folders, EncodedHeader &amp; SevenZWriter</p></a><a class="pkg-card" href="../lha-archive/"><div class="pkg-card-top"><span class="pkg-name">lha-archive</span><span class="pkg-ver">v0.1.0</span></div><p class="pkg-desc">Zero-alloc LHA/LZH archive container &amp; -lh0-/-lh4-/-lh5-/-lh6-/-lh7- codec: Levels 0-3 + Extended Headers, slicing-by-4 CRC-16, canonical Huffman/LZSS &amp; LhaWriter</p></a></div>
+        <nav class="pager" aria-label="Adjacent packages"><a href="../data-encoding/"><span class="pager-dir">Previous package</span><span class="pager-name">data-encoding</span></a><a class="next" href="../scrypt/"><span class="pager-dir">Next package</span><span class="pager-name">scrypt</span></a></nav>
+      </section>
+    </div>
+    
+  </main>
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div>
+        <strong>Blood-Libs</strong>: pure Blood (<span class="mono">caps: []</span>, 0 unsafe, freestanding <span class="mono">wasm32-unknown-unknown</span>) libraries.
+        <br>Updated 2027-01-01. Package license: MIT.
+      </div>
+      <div class="footer-links">
+        <a href="../">Catalog</a>
+        <a href="../benchmarks/" >Benchmarks</a>
+        <a href="./llms.txt">llms.txt</a>
+        <a href="https://github.com/Blood-Libs" rel="noopener">GitHub Org</a>
+      </div>
+    </div>
+  </footer>
+  <script src="./app.js" defer></script>
+</body>
+</html>
